@@ -1,0 +1,558 @@
+---
+title: "4_ms_viz"
+author: "Rosalee Elting"
+date: "2025-09-24"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# Visualizations
+## Libraries 
+```{r}
+library(tidyverse)
+library(lme4)
+library(lmerTest)
+library(reshape2)
+library(MetBrewer)
+library(cowplot)
+```
+## load prepped data from incremental 
+```{r}
+prepped_data <- read.csv("C:/Users/rosal/Documents/R/FE_dilute_nectar_ecophys/2_incremental/prepped_data.csv")
+```
+
+
+## Setting theme
+```{r}
+my_theme <- 
+  theme_classic(base_size = 20) + 
+  theme(panel.border = element_rect(color='black', linewidth=0.5, fill=NA))+ 
+    theme(text=element_text(size = 16, family="serif"))+
+  theme(plot.title = element_text(hjust = 0.5))
+  
+
+my_palette <- c("#F0A0FF", "#0075DC", "#993F00", "#4C005C",
+                "#9DCC00", "#C20088", "#003380", "#FFA405", 
+                "#FFA8BB",  "#5EF1F2", "#00998F","#E0FF66",
+                "#740AFF", "#990000", "#FFE100", "#FF5005")
+```
+
+## Controls- Figure S3
+```{r}
+prepped_data_sea_cntrl_2 %>% 
+  ggplot(aes(x= control_no, y = nectar_consumption_ms, color = individual))+
+  geom_point(size=1.5, aes(), show.legend = FALSE)+
+  geom_smooth(aes(),  show.legend = FALSE, method = "lm")+
+  theme(legend.position ="none")+
+  coord_cartesian(ylim= c(0,1.75))+
+  xlab('Treatment Count')+
+  ylab(bquote('Nectar Consumption '(g*g^-1*hr^-1)))+
+  theme_classic()+
+   labs(title = "Control Trials (10%)")+
+  scale_color_manual(values=met.brewer("Degas", 3))+
+  theme(text=element_text(family="serif"))+
+  theme(plot.title = element_text(hjust = 0.5))
+ggsave("./3_results/CANNA_Control_S3.png", width = 5, height = 5, units = "in")
+```
+
+
+## FIG 1- Maximum Feeding Rate by Species 
+All species, total consumption
+```{r}
+species_mass <- mean_sd %>% 
+  select(formatted_species, mean) %>% 
+  mutate(mass = round(mean, 1)) %>% 
+  group_by(formatted_species) %>%
+  arrange(mass) %>% 
+  mutate(mass_formatted = paste0(" ", "(", mass, "g)")) %>%
+  mutate(sp_n = str_c(formatted_species, mass_formatted)) %>% 
+  select(formatted_species, sp_n, mass)
+
+labels <- species_mass$sp_n
+
+```
+
+
+```{r}
+f1_data <- prepped_data %>% 
+  select(concentration_f, species, formatted_species, nectar_consumption_g) %>%
+  left_join(species_mass, by = "formatted_species") %>% 
+  filter(!is.na(concentration_f)) %>% 
+  select(concentration_f, formatted_species, nectar_consumption_g, species, sp_n, mass)%>% 
+  mutate(concentration_f = factor(concentration_f)) %>%
+  arrange(mass)
+
+
+f1_data%>%
+  ggplot(aes(x=concentration_f, y=nectar_consumption_g, fill= formatted_species)) +
+  geom_boxplot(alpha = 0.8)+
+  geom_point(aes(color = formatted_species)) +
+  xlab('Sucrose Concentration (%)')+
+  ylab(bquote('Nectar Consumption '(g~hr^{-1})))+
+  my_theme+ 
+  theme(legend.position = "none", 
+        strip.text = element_text(face = "italic"),
+        text=element_text(size=16,  family="serif"),
+        plot.title = element_text(hjust = 0.5))+
+  scale_fill_manual(values=species_colors)+
+  scale_color_manual(values=species_colors)+
+  scale_x_discrete(limits = rev)+ 
+  facet_wrap(.~factor(sp_n, c(labels)), ncol = 3)
+
+#ggsave("./3_results/F1_FR_all_species.png", width = 8.5, height = 11, units = "in") # Save in inches
+```
+AFTER EXPORT NEED TO ADD IN PROCREATE THE SAMPLE SIZES
+
+## Define levels from F1, increasing body mass 
+to be used in other figures
+```{r}
+species_levels <- mean_sd %>% 
+  arrange(mean) %>% 
+  pull(formatted_species) %>% 
+  unique()
+
+# apply to all df use for viz
+prepped_data$formatted_species <- factor(prepped_data$formatted_species, levels = species_levels)
+peak_feed$formatted_species <- factor(peak_feed$formatted_species, levels = species_levels)
+fr_data_tidier$formatted_species <- factor(fr_data_tidier$formatted_species, levels = species_levels)
+
+
+#define color order
+species_colors <- setNames(met.brewer("Renoir", 14), species_levels)
+
+```
+
+## FIG 2- Mass-Adjsuted consumption rates Violin Plot and density of peak FR
+```{r}
+#plotting mean of each treatment as a line
+mean_peak_treats <- data.frame(concentration_f = as.factor(c( 10, 8, 6, 4, 2)), cons_ms = c(0.44020569,0.492779575, 0.596420285, 0.6347246479999999, 0.541177786))
+
+a <- ggplot(data = prepped_data, aes(x= factor(concentration_f), y = nectar_consumption_ms)) + 
+  geom_violin( scale = "width", trim = FALSE) + 
+    geom_point(data = prepped_data, aes(col = formatted_species)) + 
+  geom_line(data = mean_peak_treats, aes(x = concentration_f, y = cons_ms, group = 1), alpha = 0.4, linewidth =1.0, col = "darkgray") + 
+  xlab('Sucrose Concentration (%)')+ 
+  ylab(bquote('Nectar Consumption '(g~g^-1 *hr^-1)))+ 
+  scale_color_manual(values=species_colors)+
+  my_theme+
+  scale_x_discrete(limits = rev) +
+  theme(plot.margin = margin(0.5, 0.5, 1.0, 0.5, "cm"),
+        axis.title.x = element_text(margin = margin(t = -37)), 
+        legend.position = "none",
+        panel.border = element_blank())
+
+a <- a+ annotate("text", label = "A", size =6, x= 0.5, y = 2)
+```
+
+2b
+```{r}
+#if panel with 3A, here is the very simple version: 
+b <- peak_feed %>% 
+  ggplot(aes(x = peak_conc, color = formatted_species, fill = formatted_species)) +
+  geom_histogram(stat = 'count', binwidth = 100) +
+  scale_color_manual(values=species_colors)+
+  scale_fill_manual(values=species_colors)+
+  ylab(bquote('Individual Count'))+ 
+  my_theme+ 
+  theme(axis.text.x = element_blank(),  # Adjust x-axis tick label size
+        axis.title.x = element_blank(), # Remove x-axis title
+        axis.ticks.x = element_blank(), 
+        panel.border = element_blank(), 
+        axis.line.x = element_blank(), 
+        legend.position = "none", 
+        plot.margin = margin(0, 0.5, 1.0, 0.5, "cm"))+
+  scale_y_reverse()
+ 
+b  <- b+ annotate("text", label = "B", size =6, x= 0.5, y = -2)
+```
+combined figure 2 
+```{r}
+combined <- plot_grid(a, b, ncol = 1)
+
+legend <- cowplot::get_legend(
+            b+
+              guides(fill = guide_legend(ncol = 1, title = "Species"),
+                     color = guide_legend(ncol = 1, title = "Species"))+
+           theme(legend.position = "right", 
+                 legend.text = element_text(face = "italic"))
+)
+
+
+plot_grid(combined, legend, ncol = 2, rel_widths = c(1, 0.2))
+#ggsave("./3_results/F2_conc_of_peak5.png", width = 8.5, height = 11, units = "in") # Save in inches
+```
+
+
+## FIG 3- Piecewise regression of all species. 
+Visualization 
+Setting my theme
+```{r}
+my_theme <- 
+  theme_classic(base_size = 20) + 
+  theme(panel.border = element_rect(color='black', linewidth=0.5, fill=NA))+ 
+    theme(text=element_text(size = 16, family="serif"))+
+  theme(plot.title = element_text(hjust = 0.5))
+
+#adding species codes back into tidy data, needed to lowercase and make names of clade list match
+fr_data_tidier <- clade_list %>% 
+  mutate(species_name = tolower(species_name)) %>% #all g_s lowercase
+  mutate(species_name = recode(species_name, archilochus_alexandri = "arch_alexandri" , urosticte_benjamini = "urosticte_benjamani")) %>% 
+  left_join(fr_data_tidy, by = "species_name") %>% 
+  na.omit(nectar_consumption_ms) %>% 
+  mutate(formatted_species = ifelse(!is.na(species_name), 
+                                    paste0(toupper(str_sub(str_split_fixed(species_name, "_", 2)[,1], 1, 1)), 
+                                           ". ", 
+                                           tolower(str_split_fixed(species_name, "_", 2)[,2])), 
+                                    NA))
+```
+
+```{r}
+
+ggplot(gls.model.data, aes( x= concentration, y = predicted))+ 
+  geom_point()+ 
+  geom_point(data = fr_data_tidier, aes(x = concentration, y = nectar_consumption_ms, col= formatted_species), size =2)+
+  geom_line(aes(x = concentration, y = predicted)) +
+  geom_ribbon(aes(ymin = fit_plus_se, 
+                  ymax = fit_minus_se), fill = "grey2", alpha = 0.1, show.legend = FALSE)+ 
+  geom_vline(xintercept = 4.8, linetype = "dashed", color = "darkgrey", linewidth =1) +
+  annotate("text", x = 4.9, y = 0, label = "Breakpoint = 4.8", vjust = -10, hjust = 1, color = "#1A242f", size =4) +
+  scale_color_manual(values=species_colors, breaks = species_levels)+
+  ylab(bquote('Nectar Consumption '(g~g^-1 *hr^-1)))+
+  xlab("Sucrose Concentration %")+
+  guides(color = guide_legend(title = "Species"))+
+  scale_x_reverse()+
+  my_theme + theme(legend.position = "right", 
+                 legend.text = element_text(face = "italic"))
+
+#ggsave("./3_results/F3_phylog_bkpt.png", width = 8, height = 5, units = "in") # Save in inches
+
+```
+
+
+## FIG 4- Sucrose Acquisition all Species 
+including results of pairwise t.test
+Want to add something where colors are the results of the paired wise comparison results 
+```{r}
+# I want to do a color to denote the different significant. These data exist in pwc, but need to find a way to use the two groups to determine the color of group 2, then if they aren't sequential only do the data where it's between 10 and 2. 
+
+#starting with filtering only where differences between subsequent treatments or where 10->2 is SS (May later want to add 10> 4 not sure. ) 
+sig_dec <- pwc %>%
+  mutate(group1 = as.numeric(group1)) %>%
+  mutate(group2 = as.numeric(group2)) %>%
+  select(species, group1, group2, p.adj.signif) %>% 
+  filter((group1 == 10 & group2 ==2) | abs(group1 - group2)==2) %>% 
+  mutate(p.adj.signif = ifelse(group1==10, "Experiment", p.adj.signif)) %>% 
+  left_join(clade_list, by = "species") %>%
+  mutate(formatted_species = ifelse(!is.na(species_name), 
+                                    paste0(str_sub(str_split_fixed(species_name, "_", 2)[,1], 1, 1), 
+                                           ". ", 
+                                           str_split_fixed(species_name, "_", 2)[,2]), 
+                                    NA))
+
+sig_dec <- sig_dec %>% 
+  filter(!species== "HEJA")
+
+# Prepare the data
+plot_data <- sucrose %>%
+  # Ensure concentration is numeric for joining
+  mutate(concentration = as.numeric(as.character(concentration_f))) %>%
+  # Left join with significance data, using a different renaming approach
+  left_join(
+    sig_dec %>% 
+      select(formatted_species, group2, p.adj.signif) %>%
+      # Use mutate to rename instead
+      mutate(concentration = group2) %>%
+      select(-group2),
+    by = c("formatted_species", "concentration")
+  ) %>%
+  # Replace NA with "ns" for non-significant differences
+  mutate(p.adj.signif = ifelse(is.na(p.adj.signif), "NS", p.adj.signif))
+
+#order species for consistency
+plot_data$formatted_species <- factor(plot_data$formatted_species, levels = species_levels)
+# Create the plot
+ggplot(data = plot_data, 
+       aes(x = concentration_f, y = sucrose_consumption_ms)) +
+  geom_jitter(width = 0.15, alpha = 0.4, size = 0.8) +   # Make points small
+  geom_boxplot(aes(color = p.adj.signif, fill = p.adj.signif), 
+               alpha = 0.15,               # Less transparent fill
+               outlier.shape = NA,         # Remove outlier points that duplicate jittered points
+               linewidth = 0.7) +          # Thicker lines for better visibility
+  facet_wrap(~formatted_species, ncol = 3) +
+  scale_color_manual(
+    name = "Significance",
+    values = c(
+      "NS" = "grey30",     
+      "*" = "#FFA500",     
+      "**" = "#FF4500",    
+      "Experiment" = "#8B0000"  
+    )
+  ) +
+  scale_fill_manual(                       
+    name = "Significance",
+    values = c(
+      "NS" = "grey30",
+      "*" = "#FFA500",
+      "**" = "#FF4500",
+      "Experiment" = "#8B0000"
+    )
+  ) +
+  labs(
+    x = "Sucrose Concentration (%)",
+    y = bquote('Sucrose Consumption '(g~g^-1 *hr^-1))
+  ) +
+  theme_classic() +
+  theme(
+    text = element_text(size = 16, family = "serif"),
+    legend.position = "right",
+    strip.text = element_text(face = "italic"),
+    panel.background = element_rect(fill = "white", color = NA),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    legend.key = element_rect(fill = "white")
+  ) +
+  ylim(c(0, 0.18)) +
+  guides(color = guide_legend(override.aes = list(linewidth = 2)),
+         fill = "none") 
+
+#ggsave("./3_results/F4_sucrose_acq.png", width = 8.5, height = 11, units = "in") # Save in inches
+```
+
+
+## FIG 5- Nectar Distribtions 
+Across treatments with experimental region highlighted 
+```{r}
+site_labels <- c("MA" = "Maquipicuna", "SL" = "Santa Lucia")
+
+ggplot(nectar_clean_2, aes(brix)) +
+  geom_density(alpha = 0.5)+ 
+  geom_histogram(aes(y = ..count.., fill = "full"), binwidth = 0.5, alpha = 0.5, position = "identity") +
+  geom_histogram(data = nectar_below, aes(y = ..count.., fill = "below_10"), binwidth = 0.5, alpha = 0.5, position = "identity")+ 
+   geom_density(aes(y = ..count.. * 0.5), color = "black", linewidth = 1) +  # Adjust multiplier (0.5) to match histogram scale
+  geom_vline(xintercept = 9.8, linetype = "solid", color = "#1A242f", linewidth =1) +
+  geom_vline(data = mean_brix, aes(xintercept = mean_brix, linetype = "dotted"), color = "darkblue", linewidth = 1) +
+  scale_x_reverse()+
+  facet_wrap(.~site, ncol =1, scales = "free_y",
+             labeller = labeller(site = site_labels))+
+  geom_text(data = mean_brix, aes(x= mean_brix, y =0, label = "Mean"), vjust = -22, hjust= -0.05, color = "darkblue", size=4)+ 
+    annotate("text", x = 10, y = 0, 
+           label = "Experimental \u2192", # Unicode right arrow
+           # OR use this alternative for a different arrow style:
+           # label = "Experimental \u27F6",
+           vjust = -20, hjust = -0.05, 
+           color = "#1A242f", size = 4)  +
+  my_theme+ 
+  theme(legend.position = "none")+ 
+   xlab("Site Nectar Concentrations (Brix)")+ 
+  ylab("Frequency (Count)")
+
+#ggsave("ms_viz/F5_nect_dist_42925.svg", width = 8.5, height = 6, units = "in") # Save in inches
+
+```
+
+
+## Fig S5- all species thresholds
+```{r}
+fig_6 <- intake_summary %>% 
+  left_join(mean_sd %>% 
+              dplyr::select(mean, formatted_species), by = "formatted_species") %>% 
+  filter(concentration %in% c(2.0,3.0,4.0,5.0,6.0,7.0,8.0,9.0,10.0,11.0,12.0, 13.0))
+
+fig_6$formatted_species <- factor(fig_6$formatted_species, levels = species_levels )
+fig_6 %>%
+    # filter(formatted_species == "A. alexandri"|
+    #        formatted_species == "T. fannyi" |
+    #        formatted_species == "H. imperatrix"| 
+    #        formatted_species == "L. clemenciae") %>%
+  ggplot(aes(x = concentration, y = kj_intake_mean, color = formatted_species, fill = formatted_species)) + 
+  geom_line() + 
+  geom_hline(aes(yintercept = dee_mean, color = formatted_species), 
+             linetype = "dashed", linewidth =0.75, alpha = 0.5, show.legend = FALSE) + 
+  geom_point(aes(size=mean))+ 
+  my_theme+
+  xlab("Sucrose Concentration (%)")+ 
+  ylab("kJ Obtained")+
+  scale_color_manual(name = "Species", 
+                     values=species_colors, 
+                     aesthetics = c("color", "fill"))+
+  scale_x_reverse(breaks = seq(0, 12, by = 2))+
+  theme(text=element_text(size=16,  family="serif"), 
+        legend.position = "right")+ 
+  guides(
+    fill = guide_legend(title = "Species"),
+    size = guide_legend(title = "Body Mass")
+      ) +
+  theme(
+    legend.position = "right", # Position for the species legend
+    legend.box = "vertical", 
+    panel.background = element_rect(fill='transparent'), #transparent panel bg
+    plot.background = element_rect(fill='transparent', color=NA), #transparent plot bg
+    panel.grid.major = element_blank(), #remove major gridlines
+    panel.grid.minor = element_blank(), #remove minor gridlines
+    legend.background = element_rect(fill='transparent'), #transparent legend bg
+    legend.box.background = element_rect(fill="transparent"),
+    legend.text = element_text(face = "italic")) #transparent legend panel
+
+ggsave("./3_results/FS5_all_ndth.png", width = 8.5, height = 6, units = "in") 
+# Save in inches
+  
+```
+
+## Updated Fig 6
+From Bayes, including credible interval. 
+```{r}
+colorset <-  c("#4A4D74", 
+             "#F6BFBC", 
+               "#D26D61", 
+               "#9A9838")
+
+
+selected_species <- c("A. alexandri", "T. colombica", "H. imperatrix", "L. clemenciae")
+selected_conc <- c(2.0,3.0,4.0,5.0,6.0,7.0,8.0,9.0,10.0,11.0,12.0, 13.0)
+
+thresholds_filtered <- thresholds %>% 
+  filter(formatted_species %in% selected_species)
+
+#labels for calling out dilution thresholds
+callout_data <- thresholds_filtered %>% 
+  mutate(
+    threshold_label = paste0(round(threshold_mean, 1), "%"), 
+    callout_x = case_when(
+      formatted_species == "T. colombica" ~ 5.7,    # Position callout horizontally
+      formatted_species == "A. alexandri" ~ 8.1,
+      formatted_species == "L. clemenciae" ~ 8.7,
+      formatted_species == "H. imperatrix" ~ 11.4
+    ),
+    callout_y = case_when(
+      formatted_species == "T. colombica" ~ 75,     # Position callout vertically  
+      formatted_species == "A. alexandri" ~ 95,
+      formatted_species == "L. clemenciae" ~ 100,
+      formatted_species == "H. imperatrix" ~ 120
+    )
+  )
+
+
+fig_6 <- intake_summary %>% 
+  left_join(mean_sd %>% 
+              dplyr::select(mean, formatted_species), by = "formatted_species") %>%
+    filter(formatted_species %in% selected_species) %>%
+    filter(concentration %in% selected_conc) 
+
+
+```
+
+```{r}
+fig_6 %>%
+  ggplot(aes(x = concentration, y = kj_intake_mean, color = formatted_species, fill = formatted_species)) + 
+  geom_ribbon(aes(ymin = kj_intake_lower, ymax = kj_intake_upper), alpha = 0.05, color = NA)+
+  geom_segment(data = thresholds_filtered, 
+               aes(x= threshold_lower, xend = threshold_upper, 
+                   y = dee_mean, yend = dee_mean, color = formatted_species), 
+               linewidth = 1, alpha = 0.2, show.legend = FALSE) + 
+  geom_point(data = thresholds_filtered, #mean threshold
+             aes(x = threshold_mean, y = dee_mean, color = formatted_species),
+             size = 4, shape = 21, stroke = 2, 
+             fill = "white", show.legend = FALSE) +
+  geom_text(data = callout_data, 
+            aes(x= callout_x, y = callout_y, 
+                label = threshold_label, 
+                color = "grey10"), 
+            size = 6, fontface = "bold", family = "serif", show.legend = FALSE)+
+  geom_line() + 
+  geom_point(aes(size=mean))+ 
+  my_theme+
+  xlab("Sucrose Concentration (%)")+ 
+  ylab("kJ Obtained")+
+  scale_color_manual(name = "Species", 
+                     values=species_colors, 
+                     aesthetics = c("color", "fill"))+
+  scale_x_reverse(breaks = seq(0, 12, by = 2))+
+  theme(text=element_text(size=16,  family="serif"), 
+        legend.position = "right")+ 
+  guides(
+    fill = guide_legend(title = "Species"),
+    size = guide_legend(title = "Body Mass")
+      ) +
+  theme(
+    legend.position = "right", # Position for the species legend
+    legend.box = "vertical", 
+    panel.background = element_rect(fill='transparent'), #transparent panel bg
+    plot.background = element_rect(fill='transparent', color=NA), #transparent plot bg
+    panel.grid.major = element_blank(), #remove major gridlines
+    panel.grid.minor = element_blank(), #remove minor gridlines
+    legend.background = element_rect(fill='transparent'), #transparent legend bg
+    legend.box.background = element_rect(fill="transparent"),
+    legend.text = element_text(face = "italic")) #transparent legend panel
+
+#ggsave("./3_results/f6_dee_ndth.png", units="in", width=8, height=7)
+
+```
+
+## Fig S2 - Body mass and mass-adjusted feeding 
+```{r}
+peak_feed_wmass <- peak_feed %>% 
+  left_join(mean_sd, by = "formatted_species") %>% 
+  select(formatted_species, mean, peak, peak_conc)
+
+bm_model <- lm(peak ~ mean, data = peak_feed_wmass)
+summary(bm_model)
+```
+
+```{r}
+peak_feed_wmass %>% 
+  ggplot(aes(x = mean, y = peak))+
+  geom_point(aes(col = formatted_species, fill = formatted_species))+ 
+  geom_smooth(method = "lm", col = "black")+
+  my_theme+
+  labs(x = "Body Mass (g)", 
+       y = bquote('Peak Consumption'(g~g^-1 *hr^-1)))+
+  theme(legend.position ="right", 
+        strip.text = element_text(face = "italic"),
+        text=element_text(size=16,  family="serif"),
+        plot.title = element_text(hjust = 0.5))+
+  guides(
+    col = guide_legend(title = "Species"),
+    fill = guide_legend(title = "Species"),
+    size = guide_legend(title = "Body Mass")
+      ) +
+  scale_color_manual(values=met.brewer("Renoir", 14))
+```
+
+
+
+## Fig S3 - BLUH feeding and breakpoint--moving to supp
+Change formatting, reverse x axis if possible (not sure if there is a reason it isn't done, maybe the formula is difficult to mirror, see fig 4 for ideas)
+BCHU
+```{r}
+bluh_gr8_bkpt <- gr8_bkpt %>% 
+  filter(species == "BLUH")
+bluh_gr8_stats <- gr8_stats %>% 
+  filter(species == "BLUH")
+#lesser data filter
+bluh_ls_bkpt <- ls_bkpt %>% 
+  filter(species == "BLUH")
+bluh_ls_stats <- ls_stats %>% 
+  filter(species == "BLUH")
+
+ggplot() + 
+  geom_point(data = bluh_gr8_bkpt, aes(x = concentration, y = nectar_consumption_ms), color = "chartreuse4")+
+  geom_point(data = bluh_ls_bkpt, aes(x = concentration, y = nectar_consumption_ms), color = "darkorchid")+
+  geom_vline(xintercept = 5.8, linetype = "dashed", color = "darkgrey", linewidth =1) +
+  scale_x_reverse()+ 
+    geom_abline(intercept = bluh_gr8_stats$Intercept_estimate, slope = bluh_gr8_stats$concentration_estimate*-1, linetype = "solid", color = "chartreuse4")+
+  geom_abline(intercept = bluh_ls_stats$Intercept_estimate, slope = bluh_ls_stats$concentration_estimate*-1, linetype = "solid", color = "darkorchid")+
+  annotate("text", x = 6.0, y = 0, label = "Breakpoint", vjust = -30, hjust = 1, color = "#1A242f", size =4) +
+  annotate("text", x = 9, y =0 , label = "y = 0.728-0.034*x", vjust = -15, color = "chartreuse4", size = 3)+
+  annotate("text", x = 3, y =0 , label = "y = 0.286+0.042*x", vjust = -15, color = "darkorchid", size = 3)+
+  ylab("Nectar consumption (g*g-1*hr-1)")+
+  xlab("Sucrose %")+
+  my_theme+ 
+  ylim(c(0, 0.8))+
+  labs(title = "BLUH")
+```
+
+
+

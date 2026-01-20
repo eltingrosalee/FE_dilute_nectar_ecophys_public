@@ -1,0 +1,913 @@
+---
+title: "2_summary_tables"
+author: "Rosalee Elting"
+date: "2025-09-24"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+# Libraries 
+```{r}
+library(knitr)
+library(kableExtra)
+library(webshot2)
+library(dplyr)
+```
+
+# Summary Tables 
+## Table S1: Sites in study
+```{r}
+# Create the site information dataframe
+site_data <- data.frame(
+  Site = c(
+    "Cedar Rock Preserve (CRP)",
+    "UW Seattle Campus (UW)",
+    "South Western Research Station (SWRS)",
+    "El Gullan (EG)",
+    "Santa Lucia (SL)",
+    "Maquipicuna (MA)"
+  ),
+  `Elevation (m)` = c(60, 70, 1500, 3000, 1900, 1300),
+  Latitude = c(48.572710, 47.655300, 31.883667, 0.492141, 0.138431, 0.125504),
+  check.names = FALSE
+)
+
+# Format the elevation column with commas for large numbers
+site_data$`Elevation (m)` <- format(site_data$`Elevation (m)`, big.mark = ",", scientific = FALSE)
+
+# Create the table
+site_table <- site_data %>%
+  kbl(caption = "Site Information",
+      align = c("l", "r", "r"),
+      format.args = list(digits = 6)) %>%
+  kable_styling(bootstrap_options = c("striped", "condensed"),
+                full_width = FALSE,
+                position = "center",
+                font_size = 12) %>%
+  row_spec(0, bold = TRUE) %>%
+  add_header_above(c(" " = 3), line = TRUE, line_sep = 3)
+
+# Print the table
+site_table
+
+save_kable(site_table, "./3_results/TS1_sites.png", zoom = 2, vwidth = 600)
+```
+
+## TABLE S2:  Mass Change Mean/SD, species, site, clade 
+```{r}
+individuals <- prepped_data %>% 
+  dplyr::select(formatted_species, species, site, individual) %>% 
+  group_by(individual, site, species)
+
+#this individual df has old species names in individuals. 
+unique(individuals$individual)
+
+
+#unique combination of site and species 
+site_species <- unique(individuals[c("site", "species")])
+
+#no species seen at multiple sites, can add n of each species and then inner join into table 
+n_by_species <- data.frame(
+  species = c("CYLA", "ARAL", "LACL", "EUFU", "HEIM", "URBE", "FLME", "HEJA", "THCO", "PHYA", "AGCU", "METY","CAAN", "SERU"),
+  n = c(5, 4, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 3, 4)
+)
+
+
+mean_sd <- prepped_data %>% 
+  filter(concentration == 10) %>%
+  filter(!is.na(initial_bird)) %>%
+  group_by(formatted_species, species) %>%
+  summarise_at(vars(initial_bird), list(mean = mean, sd = sd)) %>% 
+    left_join(clade_list, by = "species") %>%
+  left_join(site_species, by = "species") %>%
+  left_join(n_by_species, by= "species")
+
+```
+Make into publication table
+```{r}
+table_s2 <- mean_sd %>%
+  ungroup %>%
+  mutate(
+    # Format species names (remove underscores)
+    species_display = gsub("_", " ", species_name),
+    # Format mass with mean ± SD
+    mass = sprintf("%.2f ± %.2f", mean, sd),
+    # Handle cases where SD is missing
+    mass = if_else(is.na(sd), sprintf("%.2f", mean), mass)
+  )
+
+
+# Create the table with kableExtra
+species_table <- table_s2 %>%
+  dplyr::select(species_display, clade, mass, site, n) %>%
+  dplyr::arrange(species_display) %>%  # Sort alphabetically
+  kbl(
+    caption = "Study Species",
+    col.names = c("Species", "Clade", "Body Mass", "Site", "N"),
+    align = c("l", "l", "c", "l", "c"),
+    escape = FALSE  # Allows HTML formatting
+  ) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "condensed"),
+    full_width = FALSE,
+    position = "center",
+    font_size = 12
+  ) %>%
+  # Make species names italic
+  column_spec(1, italic = TRUE) %>%
+  # Bold header row
+  row_spec(0, bold = TRUE) %>%
+  # Add footnote
+  footnote(
+    general = "Body mass measurements are in grams",
+    general_title = "",
+    footnote_as_chunk = TRUE
+  ) %>%
+  # Add top and bottom borders
+  add_header_above(c(" " = 5), line = TRUE, line_sep = 3)
+
+# Print the table
+species_table
+
+save_kable(species_table, "./3_results/TS2_species.png", zoom = 2, vwidth = 800)
+```
+
+## Table S3: Initial mass, SD, and treatment mass changes 
+```{r}
+mass_summary <- prepped_data %>% 
+  dplyr::select(formatted_species, concentration_f, initial_bird, concentration) %>%
+  dplyr::group_by(formatted_species, concentration)  %>%
+  dplyr::summarise(
+    mean_initial_bird = mean(initial_bird, na.rm = TRUE),
+    sd_initial_bird = sd(initial_bird, na.rm = TRUE)) %>%
+  dplyr::ungroup()
+print(mass_summary)
+
+
+mass_summary_wide <- mass_summary %>%
+  pivot_wider(
+    names_from = concentration,
+    values_from = c(mean_initial_bird, sd_initial_bird)
+  ) %>% 
+  mutate(start_mean = mean_initial_bird_10,
+         start_sd = sd_initial_bird_10,
+         diff_8 = mean_initial_bird_8 - mean_initial_bird_10, 
+         sd_8 = sd_initial_bird_8, 
+         diff_6 = mean_initial_bird_6 - mean_initial_bird_10, 
+         sd_6 = sd_initial_bird_6,
+         diff_4 = mean_initial_bird_4 - mean_initial_bird_10, 
+         sd_4 = sd_initial_bird_4, 
+         diff_2 = mean_initial_bird_2 - mean_initial_bird_10,
+         sd_2 = sd_initial_bird_2)
+  
+supp_table_s3 <- mass_summary_wide %>% 
+  dplyr::select(formatted_species, start_mean, start_sd, diff_8, sd_8, diff_6, sd_6, diff_4, sd_4, diff_2, sd_2) %>% 
+  as.data.frame() #ensure supp df just made is a data frame
+
+```
+Format into a Table for MS. 
+```{r}
+#means of each %
+mean_values <- data.frame(
+  formatted_species = "MEAN",
+  start_mean = mean(supp_table_s3$start_mean, na.rm = TRUE),
+  start_sd = mean(supp_table_s3$start_sd, na.rm = TRUE),
+  diff_8 = mean(supp_table_s3$diff_8, na.rm = TRUE),
+  sd_8 = mean(supp_table_s3$sd_8, na.rm = TRUE),
+  diff_6 = mean(supp_table_s3$diff_6, na.rm = TRUE),
+  sd_6 = mean(supp_table_s3$sd_6, na.rm = TRUE),
+  diff_4 = mean(supp_table_s3$diff_4, na.rm = TRUE),
+  sd_4 = mean(supp_table_s3$sd_4, na.rm = TRUE),
+  diff_2 = mean(supp_table_s3$diff_2, na.rm = TRUE),
+  sd_2 = mean(supp_table_s3$sd_2, na.rm = TRUE)
+)
+# Combine data with mean row
+final_table_data <- rbind(supp_table_s3, mean_values)
+```
+
+```{r}
+format_with_bold_negatives <- function(x, col_name) {
+  # Round to 3 decimal places
+  formatted <- sprintf("%.3f", x)
+  
+  # Handle NA values first
+  formatted <- ifelse(is.na(x), "NA", formatted)
+  
+  # Make negative values bold for delta columns using cell_spec
+  if (grepl("diff_", col_name)) {
+    cell_spec(formatted, 
+              bold = ifelse(x < 0 & !is.na(x), TRUE, FALSE),
+              format = "html")
+  } else {
+    formatted
+  }
+}
+# Apply formatting to each column
+formatted_data <- final_table_data
+for (i in 2:ncol(formatted_data)) {
+  col_name <- names(formatted_data)[i]
+  formatted_data[[i]] <- format_with_bold_negatives(formatted_data[[i]], col_name)
+}
+```
+
+```{r}
+# Create the table
+mass_table <- formatted_data %>%
+  kbl(
+    caption = "Changes in Hummingbird Mass Across Concentrations",
+    col.names = c("", "Initial Mass", "SD", "Δ8%", "SD", "Δ6%", "SD", "Δ4%", "SD", "Δ2%", "SD"),
+    align = c("l", rep("c", 10)),
+    escape = FALSE  # Allow markdown formatting
+  ) %>%
+  kable_styling(
+    bootstrap_options = c("condensed"),
+    full_width = FALSE,
+    position = "center",
+    font_size = 11
+  ) %>%
+  # Make species names italic (except MEAN row)
+  column_spec(1, italic = c(rep(TRUE, nrow(supp_table_s3)), FALSE)) %>%
+  # Bold header row
+  row_spec(0, bold = TRUE) %>%
+  # Bold and add border to MEAN row
+  row_spec(nrow(formatted_data), bold = TRUE, hline_after = TRUE) %>%
+  # Add top border to MEAN row
+  row_spec(nrow(formatted_data), extra_css = "border-top: 2px solid black;") %>%
+  # Add footnote
+  footnote(
+    general = "Values represent changes in body mass (g) relative to initial mass. NA indicates no data available.",
+    general_title = "",
+    footnote_as_chunk = TRUE
+  ) %>%
+  # Add top and bottom table borders
+  add_header_above(c(" " = 11), line = TRUE, line_sep = 3)
+
+# Print the table
+mass_table
+save_kable(mass_table, "./3_results/TS3_mass_changes.png", zoom = 2, vwidth = 1000)
+```
+
+## Tables S4: control linear model results 
+Uses linear model from models sections, run models and code in chunk 33 first; using the df called "control_table" 
+```{r}
+# First reshape the data
+table_s4 <- control_table %>%
+  # Separate intercept and slope rows
+  mutate(param_type = ifelse(term == "(Intercept)", "intercept", "slope")) %>%
+  # Select relevant columns and pivot wider
+  dplyr::select(individual, param_type, estimate, std.error, p.value) %>%
+  pivot_wider(
+    names_from = param_type,
+    values_from = c(estimate, std.error, p.value)
+  )
+```
+
+```{r}
+# Create the table with proper formatting
+control_models_table <- table_s4 %>%
+  kbl(
+    caption = "Parameter Estimates from Control Models",
+    col.names = c("Individual", 
+                  "Estimate", "SE", "p-value", 
+                  "Estimate", "SE", "p-value"),
+    align = c("l", rep("c", 6)),
+    digits = c(0, 3, 3, 4, 3, 3, 4)  # Set decimal places for each column
+  ) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "condensed"),
+    full_width = FALSE,
+    position = "center",
+    font_size = 12
+  ) %>%
+  # Add column spanners
+  add_header_above(c(" " = 1, "Intercept" = 3, "Slope" = 3)) %>%
+  # Bold header row
+  row_spec(0, bold = TRUE) %>%
+  # Add borders
+  add_header_above(c(" " = 7), line = TRUE, line_sep = 3) %>%
+  # Format very small p-values using kableExtra's formatting
+  column_spec(4, extra_css = "font-family: monospace;") %>%  # p-value intercept
+  column_spec(7, extra_css = "font-family: monospace;")     # p-value slope
+
+# Print the table
+control_models_table
+
+save_kable(control_models_table, "./3_results/TS4_control_models.png", zoom = 2, vwidth = 600)
+```
+
+## Table S5: results of piecewise linear regression 
+Need to run Chunk 37 first on the breakpoints regression model 
+```{r}
+#resulting parameter estimates
+summary(seg.fit)
+
+```
+
+Make a table of the exported data 
+```{r}
+table_s5_tidy <- seg.fit %>% 
+  tidy()
+
+print("Raw tidy output:")
+print(table_s5_tidy)
+
+#reshape the data table 
+table_s5_tidy <- table_s5_tidy %>%
+  mutate(
+    # Fix breakpoint estimate and stats
+    estimate = ifelse(term == "psi1.concentration", 
+                     seg.fit$psi[1, "Est."],  # Use correct breakpoint: 4.061
+                     estimate),
+    std.error = ifelse(term == "psi1.concentration",
+                      seg.fit$psi[1, "St.Err"],  # Use correct SE: 0.724
+                      std.error),
+    # Fix p-values based on summary output and set breakpoint p-value to NA
+    p.value = case_when(
+      term == "(Intercept)" ~ 2.9e-06,  # From your summary
+      term == "concentration" ~ 0.0349,  # From your summary
+      term == "U1.concentration" ~ NA_real_,  # From your summary: NA
+      term == "psi1.concentration" ~ NA_real_,  # Breakpoint p-values typically not reported
+      TRUE ~ p.value
+    )
+  )
+table_s5 <- table_s5_tidy %>%
+  # Create readable parameter names
+  mutate(param_type = case_when(
+    term == "(Intercept)" ~ "Intercept",
+    term == "concentration" ~ "Slope: % < Break", 
+    term == "U1.concentration" ~ "Slope: % > Break",
+    term == "psi1.concentration" ~ "Breakpoint (%)",
+    TRUE ~ term
+  )) %>%
+  # Manually correct p-values based on your summary output
+  mutate(p.value = case_when(
+    term == "(Intercept)" ~ 2.9e-06,  # From your summary: 2.9e-06 ***
+    term == "concentration" ~ 0.0349,  # From your summary: 0.0349 *
+    term == "U1.concentration" ~ NA_real_,  # From your summary: NA
+    term == "psi1.concentration" ~ p.value,  # Keep original for breakpoint
+    TRUE ~ p.value
+  )) %>%
+  # Select relevant columns
+  dplyr::select(param_type, estimate, std.error, p.value) %>%
+  # Arrange in logical order
+  dplyr::arrange(match(param_type, c("Intercept", "Slope: % < Break", "Slope: % > Break", "Breakpoint (%)")))
+
+```
+Making table 
+```{r}
+breakpoint_table <- table_s5 %>%
+  kbl(
+    caption = "Parameter Estimates of Breakpoint Regression",
+    col.names = c("Parameter", "Estimate", "SE", "p-value"),
+    align = c("l", "c", "c", "c"),
+    digits = c(0, 3, 3, 4)  # Set decimal places for each column
+  ) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "condensed"),
+    full_width = FALSE,
+    position = "center",
+    font_size = 12
+  ) %>%
+  # Bold header row
+  row_spec(0, bold = TRUE) %>%
+  # Add borders
+  add_header_above(c(" " = 4), line = TRUE, line_sep = 3) %>%
+  # Monospace font for p-values to align scientific notation
+  column_spec(4, extra_css = "font-family: monospace;")
+
+# Print the table
+breakpoint_table
+save_kable(breakpoint_table, "./3_results/TS5_breakpoint_params.png", zoom = 2, vwidth = 600)
+```
+
+## TABLE S6:Regressions with breakpoint based on species 
+individual species piecewise regressions (visually estimated)
+```{r}
+
+
+# first make table of species only with a second column for break point 
+break_points <- prepped_data %>% 
+  dplyr::select(formatted_species) %>% 
+  summarise(formatted_species = unique(formatted_species))
+break_points$bk_pt <- rep(0)
+
+# trying a loop to plot individually 
+species_list <- unique(piecewise_regress_data$formatted_species)
+
+#loop for subsetting and plotting the data 
+for(i in 1: length(species_list)) { 
+  #subset the data 
+  species_data <- prepped_data[prepped_data$formatted_species == species_list[i], ]
+  #plot the data 
+  plot(data=species_data, nectar_consumption_ms ~ concentration, col = "red", xlim=rev(range(concentration)), 
+       xlab = "Concentration", ylab = "Nectar Consumption (ms)",
+       main = paste("Species:", species_list[i]))
+}
+```
+
+```{r}
+break_points$bk_pt <- c(4, 4, 6, 4, 4, 4, 6, 4, 4, 6, 4, 4, 4, 4) #visually estimated from above graphs
+```
+
+```{r}
+#subset data into before, add a column to piecewise based on the species identity 
+#breaking into two data frames, both include the break point but might be easier this way 
+break_point_data <- prepped_data %>% 
+  dplyr::select(formatted_species, individual, concentration, nectar_consumption_ms)
+
+
+gr8_bkpt <- break_point_data  %>% 
+  inner_join(break_points, by = "formatted_species") %>%
+  filter(concentration >= bk_pt)
+
+gr8_stats <- gr8_bkpt %>% 
+  group_by(formatted_species) %>% 
+  do(tidy(lm(nectar_consumption_ms ~ concentration, data = .))) %>% 
+  pivot_wider(names_from = term, values_from = c(estimate, std.error, statistic, p.value), names_glue = "{term}_{.value}")
+# remove parentheses from the column names 
+colnames(gr8_stats) <- gsub("[()]", "", colnames(gr8_stats))
+
+ls_bkpt <- break_point_data %>% 
+  inner_join(break_points, by = "formatted_species") %>%
+  filter(concentration <= bk_pt)
+
+
+ls_stats <- ls_bkpt %>% 
+  group_by(formatted_species) %>% 
+  do(tidy(lm(nectar_consumption_ms ~ concentration, data = .))) %>% 
+  pivot_wider(names_from = term, values_from = c(estimate, std.error, statistic, p.value), names_glue = "{term}_{.value}")
+# remove parentheses from the column names 
+colnames(ls_stats) <- gsub("[()]", "", colnames(ls_stats))
+
+```
+
+```{r}
+#table for greater statistics
+gt_table <- gr8_stats %>%
+  select(-c(Intercept_statistic, concentration_statistic)) %>%
+  gt() %>%
+  tab_header(
+    title = "Species Level > Breakpoint Statistics") %>%
+  cols_label(
+    formatted_species = "Species",
+    Intercept_estimate = "Estimate",
+    Intercept_std.error = "SE",
+    Intercept_p.value = "p-value",
+    concentration_estimate = "Estimate",
+    concentration_std.error = "SE",
+    concentration_p.value = "p-value"
+  ) %>%
+  # Add column spanner labels
+  tab_spanner(
+    label = "Intercept",
+    columns = c(Intercept_estimate, Intercept_std.error, Intercept_p.value)
+  ) %>%
+  tab_spanner(
+    label = "Slope",
+    columns = c(concentration_estimate, concentration_std.error, concentration_p.value)
+  ) %>%
+  # Format numbers
+  fmt_number(
+    columns = contains("estimate"),
+    decimals = 3
+  ) %>%
+  fmt_number(
+    columns = contains("std.error"),
+    decimals = 3
+  ) %>%
+#  Format p-values with multiplication sign
+  fmt_scientific(
+    columns = contains("p.value"),
+    decimals = 2
+  ) %>% 
+ opt_horizontal_padding(scale = 3)
+
+#gtsave(gt_table, "ms_viz/table_s6_greater.png")
+
+```
+
+```{r}
+#table for less statistics
+gt_table <- ls_stats %>%
+  select(-c(Intercept_statistic, concentration_statistic)) %>%
+  gt() %>%
+  tab_header(
+    title = "Species Level < Breakpoint Statistics") %>%
+  cols_label(
+    formatted_species = "Species",
+    Intercept_estimate = "Estimate",
+    Intercept_std.error = "SE",
+    Intercept_p.value = "p-value",
+    concentration_estimate = "Estimate",
+    concentration_std.error = "SE",
+    concentration_p.value = "p-value"
+  ) %>%
+  # Add column spanner labels
+  tab_spanner(
+    label = "Intercept",
+    columns = c(Intercept_estimate, Intercept_std.error, Intercept_p.value)
+  ) %>%
+  tab_spanner(
+    label = "Slope",
+    columns = c(concentration_estimate, concentration_std.error, concentration_p.value)
+  ) %>%
+  # Format numbers
+  fmt_number(
+    columns = contains("estimate"),
+    decimals = 3
+  ) %>%
+  fmt_number(
+    columns = contains("std.error"),
+    decimals = 3
+  ) %>%
+#  Format p-values with multiplication sign
+  fmt_scientific(
+    columns = contains("p.value"),
+    decimals = 2
+  ) %>% 
+ opt_horizontal_padding(scale = 3)
+
+gtsave(gt_table, "ms_viz/table_s6_less.png")
+```
+
+Alternative Kable version with tables combined 
+```{r}
+# prepare data sets
+gr8_data <- gr8_stats %>%
+  left_join(break_points %>% select(formatted_species, bk_pt), 
+            by = "formatted_species") %>%
+  select(formatted_species, bk_pt,
+         Intercept_estimate, Intercept_std.error, Intercept_p.value,
+         concentration_estimate, concentration_std.error, concentration_p.value) %>%
+  mutate(across(contains("estimate") | contains("std.error"), ~round(.x, 3)),
+         across(contains("p.value"), ~format(.x, scientific = TRUE, digits = 2)))
+
+ls_data <- ls_stats %>%
+  select(formatted_species,
+         Intercept_estimate, Intercept_std.error, Intercept_p.value,
+         concentration_estimate, concentration_std.error, concentration_p.value) %>%
+  mutate(across(contains("estimate") | contains("std.error"), ~round(.x, 3)),
+         across(contains("p.value"), ~format(.x, scientific = TRUE, digits = 2)))
+
+# Combine the datasets into groups
+combined_table <- gr8_data %>%
+  left_join(ls_data, by = "formatted_species", suffix = c("_gr8", "_ls"))
+
+#single table
+kable(combined_table,
+      col.names = c("Species", "Breakpoint (%)", 
+                    "Estimate", "SE", "p-value", "Estimate", "SE", "p-value",  # > Breakpoint
+                    "Estimate", "SE", "p-value", "Estimate", "SE", "p-value"), # < Breakpoint
+      align = c("l", "c", rep("r", 12)),
+      caption = "Species Level Breakpoint Statistics") %>%
+  kable_styling(full_width = FALSE, 
+                position = "left",
+                font_size = 12) %>%
+  add_header_above(c(" " = 2, 
+                     "Intercept" = 3, "Slope" = 3,
+                     "Intercept" = 3, "Slope" = 3)) %>%
+  add_header_above(c(" " = 2, 
+                     "> Breakpoint" = 6, 
+                     "< Breakpoint" = 6)) %>%
+  column_spec(1, width = "3cm") %>%
+  column_spec(2, width = "2.5cm") %>%
+  column_spec(3:14, width = "1.8cm")
+```
+
+
+
+## Table S7: DEE sources 
+From DLW bird summ, adding in source information, and then formatting as a table.
+Need to first run code in 2_energy_budget to get the dlw_summary tables 
+```{r}
+#need to confirm all that say "this study" are not published by Anusha elsewhere. 
+sources <- data.frame(
+  Species = c("A. alexandri",
+              "C. latirostris",
+              "E. fulgens",
+              "L. clemenciae",
+              "F. mellivora",
+              "H. jacula",
+              "P. yaruqui",
+              "T. colombica",
+              "H. imperatrix",
+              "U. benjamini",
+              "C. anna"),
+  source = c("Powers and Conley, 1994", #ARAL
+             "Shankar et al., 2019",  #CYLA, AZ13
+             "This Study",  #EUFU AZ14
+             "Powers and Conley, 1994; This Study", #LACL, AZ14
+             "This Study", #FLME, EC14
+             "This Study", #HEJA EC16
+             "This Study", #PHYA EC16
+             "This Study", #THFA EC16
+             "This Study", #HEIM EC14
+             "This Study", #URBE EC14
+             "Powers and Nagy, 1988" #CAAN
+             )
+)
+```
+
+```{r}
+table_s7 <- dlw_bird_summary %>% 
+  dplyr::rename(Species = formatted_species) %>%
+  ungroup() %>% 
+  mutate(
+    DEE = case_when(
+      is.na(se_kjday) ~ sprintf("%.1f", mean_kjday), 
+      TRUE ~ sprintf("%.1f ± %.1f", mean_kjday, se_kjday)
+    ), 
+    `Body Mass` = sprintf("%.2f", mean_mass),
+    `Feeding Rate` = case_when(
+      is.na(se_fr) ~ sprintf("%.3f", peak_fr),
+      TRUE ~ sprintf("%.3f ± %.3f", peak_fr, se_fr)
+    )
+  ) %>% 
+  left_join(sources, by = "Species") %>% 
+  select(site, Species, DEE, 'Body Mass', 'Feeding Rate', source) %>%
+  arrange(Species)
+```
+
+Formatting into nice table
+```{r}
+dee_sources_table <- table_s7 %>%
+  kbl(
+    caption = "Daily Energy Expenditure Sources and Model Parameters",
+    col.names = c("Site", "Species", "DEE (kJ/day)", "Body Mass (g)", "Feeding Rate (g/g/hr)", "Data Source"),
+    align = c("l", "l", "c", "c", "c", "l")
+  ) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "condensed"),
+    full_width = FALSE,
+    position = "center",
+    font_size = 12
+  ) %>%
+  # Make species names italic
+  column_spec(2, italic = TRUE) %>%
+  # Bold header row
+  row_spec(0, bold = TRUE) %>%
+  # Add borders
+  add_header_above(c(" " = 6), line = TRUE, line_sep = 3) %>%
+  # Make data source column wider for readability
+  column_spec(6, width = "3.5cm")
+
+# Print the table
+dee_sources_table
+save_kable(dee_sources_table, "./3_results/TS7_dee_sources.png", zoom = 2, vwidth = 900)
+
+```
+## Table SXX: model estimates of thresholds for feeding from Bayesian analysis
+```{r}
+threshold_table <- thresholds %>%
+  arrange(threshold_mean) %>% #low to high
+  mutate(
+    `Threshold Concentration (%)` = sprintf("%.2f (%.1f–%.1f)", 
+                                           threshold_mean, 
+                                           threshold_lower, 
+                                           threshold_upper), #paste CrI
+    Species = formatted_species
+  ) %>%
+  select(Species, `Threshold Concentration (%)`)
+
+# Create the table
+
+tableSXX <- threshold_table %>% 
+  kbl(
+    caption = "Modeled Concentration to Meet DEE",
+    align = c('l', 'c'),
+  ) %>% 
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"),
+                full_width = FALSE,
+                font_size = 12) %>%
+  footnote(general = "Thresholds calculated using Bayesian parameter sampling with 4,000 posterior draws per species. Credible intervals represent the range of threshold values with 95% probability given observed data and model assumptions. Assumed 8 hours per day of feeding.",
+           general_title = "Note: " ) %>% 
+  # Make species names italic
+  column_spec(2, italic = TRUE) %>%
+  # Bold header row
+  row_spec(0, bold = TRUE) %>%
+  # Add borders
+  add_header_above(c(" " = 2), line = TRUE, line_sep = 3)
+
+# Print the table
+tableSXX
+save_kable(tableSXX, "./3_results/TSXX_conc_to_meet.png", zoom = 2, vwidth = 900)
+```
+
+##Table S8: quantiles of hours active required to meet DEE 
+Data from nectar_active_hr and the previous figure 9's lm results 
+
+```{r}
+#slopes and intercepts for regression, from ggplot figure
+slope_intercept <- data.frame(
+  Species = c("F. mellivora",
+              "H. imperatrix",
+              "H. jacula",
+              "P. yaruqui",
+              "T. fannyi",
+              "U. benjamini"), 
+  Slope = c( -0.17, 
+             -0.21, 
+             -0.13,
+             -0.16,
+             -0.11, 
+             -0.097), 
+  Intercept = c(7.3,
+                10,
+                5.5,
+                6.9,
+                4.5,
+                4.7)
+)
+```
+
+```{r}
+table_s8 <- nectar_active_hr %>% 
+  left_join(slope_intercept, by = "Species")
+```
+
+```{r}
+##############################################################
+# Create a summary row with species-level data
+s8_summary <- table_s8 %>%
+  group_by(Species) %>%
+  summarise(
+    Species = unique(Species),
+    max_fr = unique(max_fr),
+    mean_mass = unique(mean_mass),
+    mean_kjday = unique(mean_kjday),
+    slope = unique(Slope),
+    intercept= unique(Intercept)
+  )
+
+gt_table <- s8_summary %>%
+  dplyr::group_by(Species) %>%
+  gt() %>%
+  tab_header(
+    title = "Hours Active Parameters and Model Estimate"
+  ) %>%
+  cols_label(
+    max_fr = "FR",
+    mean_mass = "Mean Mass",
+    mean_kjday = "DEE",
+    slope = "Slope",
+    intercept = "Intercept"
+  ) %>%
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_row_groups()
+  ) %>%
+  tab_options(
+    row_group.as_column = TRUE
+  ) %>% 
+  # Use HTML formatting for italics
+  text_transform(
+    locations = cells_body(columns = Species),
+    fn = function(x) paste0("<i>", x, "</i>")
+  ) %>%
+  fmt_number(
+    columns = where(is.numeric),
+    decimals = 2) %>% 
+ opt_horizontal_padding(scale = 3)
+
+
+gtsave(gt_table, "ms_viz/Table_s8a.png")
+################################################################
+s8_hrfeed <- table_s8 %>% 
+  dplyr::select(site, Species, conc, quality, kjhr_mfr_brix, hrfeed)
+#make a summary table of hours feeding 
+gt_table <- s8_hrfeed %>%
+  dplyr::group_by(Species) %>%
+  gt() %>%
+  tab_header(
+    title = "Hours Active"
+  ) %>%
+  cols_label(
+    site = "Site",
+    conc = "Concentration",
+    quality = "Quartile",
+    kjhr_mfr_brix = "kJ/hr @ FR",
+    hrfeed = "Hours/Day Feeding"
+  ) %>%
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_row_groups()
+  ) %>%
+  tab_options(
+    row_group.as_column = TRUE
+  ) %>% 
+  # Use HTML formatting for italics
+  text_transform(
+    locations = cells_body(columns = Species),
+    fn = function(x) paste0("<i>", x, "</i>")
+  ) %>%
+  fmt_number(
+    columns = where(is.numeric),
+    decimals = 2) %>% 
+ opt_horizontal_padding(scale = 3)
+
+gtsave(gt_table, "ms_viz/Table_s8b.png")
+```
+## Table S8 
+Non-Linear models focusing on slope of hrs_feed~ concentration
+
+```{r}
+species_models_table <- species_models %>%
+  # First format the sensitivity p-values in scientific notation
+  mutate(
+    p.value_sensitivity_formatted = sprintf("%.2e", p.value_sensitivity)
+  ) %>%
+  # Select columns in the right order, using formatted sensitivity p-values
+  select(formatted_species, 
+         estimate_intercept, std.error_intercept, p.value_intercept,
+         estimate_sensitivity, std.error_sensitivity, p.value_sensitivity_formatted) %>%
+  kbl(
+    caption = "Parameter Estimates from Species-Level Nonlinear Models",
+    col.names = c("Species", 
+                  "Estimate", "SE", "p-value", 
+                  "Estimate", "SE", "p-value"),
+    align = c("l", rep("c", 6)),
+    digits = c(0, 3, 3, 4, 3, 3, 0),  # Last column is 0 since it's pre-formatted
+    escape = FALSE  # Allow the formatted scientific notation
+  ) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "condensed"),
+    full_width = FALSE,
+    position = "center",
+    font_size = 12
+  ) %>%
+  add_header_above(c(" " = 1, "Intercept" = 3, "Sensitivity" = 3)) %>%
+  # Make species names italic
+  column_spec(1, italic = TRUE) %>%
+  # Bold header row
+  row_spec(0, bold = TRUE) %>%
+  # Add borders
+  add_header_above(c(" " = 7), line = TRUE, line_sep = 3) %>%
+  # Monospace font for p-values to align scientific notation
+  column_spec(4, extra_css = "font-family: monospace;") %>%  # p-value intercept
+  column_spec(7, extra_css = "font-family: monospace;") %>%    # p-value sensitivity
+  footnote(general = "Hours calculated using Bayesian parameter sampling with 4,000 posterior draws per species. Then used in nonlinear model by species.",
+           general_title = "Note: ")
+
+species_models_table
+save_kable(species_models_table, "./3_results/TS8_species_sensitivity.png", zoom = 1.5, vwidth = 800, vheight = 1200)
+```
+
+
+## Table S9: Hours active at site quantiles 
+From model of hours active at site quantiles with credible intervals from Bayesian Stats
+```{r}
+# Count rows per species to get the correct pack_rows ranges
+species_counts <- hrs_summ_wquant %>%
+  count(formatted_species) %>%
+  mutate(
+    end_row = cumsum(n),
+    start_row = lag(end_row, default = 0) + 1
+  )
+
+# Format the data for the table
+hours_table <- hrs_summ_wquant %>%
+  arrange(species, site, desc(concentration)) %>%  #species, then site, then conc descending
+  mutate(
+    `Hours/Day Feeding` = sprintf("%.2f (%.2f–%.2f)", # hrs with credible intervales
+                                 hrs_needed_mean, 
+                                 hrs_needed_lower, 
+                                 hrs_needed_upper),
+    Quantile = case_when( #clean titles
+      quantile == "max" ~ "max",
+      quantile == "q90" ~ "q90",
+      quantile == "q70" ~ "q70", 
+      quantile == "q50" ~ "q50",
+      quantile == "q30" ~ "q30",
+      quantile == "q10" ~ "q10",
+      TRUE ~ quantile
+    ),
+    Concentration = sprintf("%.2f", concentration), #format conc
+    Species = str_replace(formatted_species, "\\.", " ") #format species 
+  ) %>%
+  select(formatted_species, Site = site, Concentration, Quantile, `Hours/Day Feeding`) %>%
+  select(-formatted_species)
+
+```
+
+```{r}
+complete_table <- hours_table %>%
+  kable(format = "html",
+        align = c('c', 'c', 'c', 'c')) %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"),
+                full_width = FALSE, font_size = 10) %>%
+  pack_rows(species_counts$formatted_species[1], species_counts$start_row[1], species_counts$end_row[1]) %>%
+  pack_rows(species_counts$formatted_species[2], species_counts$start_row[2], species_counts$end_row[2]) %>%
+  pack_rows(species_counts$formatted_species[3], species_counts$start_row[3], species_counts$end_row[3]) %>%
+  pack_rows(species_counts$formatted_species[4], species_counts$start_row[4], species_counts$end_row[4]) %>%
+  pack_rows(species_counts$formatted_species[5], species_counts$start_row[5], species_counts$end_row[5]) %>%
+  pack_rows(species_counts$formatted_species[6], species_counts$start_row[6], species_counts$end_row[6]) %>%
+  footnote(general = "Hours calculated using Bayesian parameter sampling with 4,000 posterior draws per species. Credible intervals represent the range of foraging time estimates with 95% probability given observed data and model assumptions. Values capped at 20 hours maximum.",
+           general_title = "Note: ")
+
+complete_table
+
+save_kable(complete_table, "./3_results/TS9_active_hrs.png", zoom = 1.5, vwidth = 800, vheight = 1200)
+```
+

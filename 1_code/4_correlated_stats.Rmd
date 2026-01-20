@@ -1,0 +1,208 @@
+---
+title: "final_exploration"
+author: "Rosalee Elting"
+date: "2024-10-17"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+Linear models for inclusion in the paper 
+
+Looking into if there is any difference between north and south american, migratory status, body mass, elevation between the mfr seen. to validate that this a a phylogeny-wide trait. 
+
+Libraries 
+```{r}
+library(tidyverse)
+library(ggplot2)
+```
+
+Load data
+```{r}
+orig_data <- read.csv("final_exploration/final_exploration.csv")
+```
+
+# North America vs. South America
+group by north and south american 
+```{r}
+data <- orig_data %>% group_by(nasa) %>% 
+  reframe(
+    count = n(), 
+    mean = mean(peak, na.rm= TRUE), 
+    sd = sd(peak, na.rm= TRUE)
+  )
+```
+
+```{r}
+data %>% 
+  ggplot(aes(x= mean, y = mean, col= nasa))+ 
+  geom_boxplot()+ 
+  geom_point()
+```
+
+one way anova
+```{r}
+nasa.aov <- aov(peak ~ nasa, data = orig_data)
+summary(nasa.aov)
+```
+p-value here is 0.228-- North vs. South america non significant in peak rate
+
+data 
+```{r}
+data2 <- orig_data %>% group_by(nasa) %>% 
+  summarise(
+    count= dplyr::n(), 
+    mean = mean(peak_conc, na.rm= TRUE), 
+    sd = sd(peak_conc, na.rm= TRUE)
+  )
+```
+
+```{r}
+orig_data %>% 
+  ggplot(aes(x= nasa, y = peak_conc, col= nasa))+ 
+  geom_boxplot()+ 
+  geom_point()
+```
+
+one way anova
+```{r}
+nasa.conc.aov <- aov(peak_conc ~ nasa, data =  orig_data)
+summary(nasa.conc.aov)
+```
+p-value here is 0.247
+#### NO STAT SIG FOR N vs. S America####
+
+# Clade
+```{r}
+orig_data %>% 
+  ggplot(aes(x= clade, y = peak_conc, col= clade))+ 
+  geom_boxplot()+ 
+  geom_point()
+
+orig_data %>% 
+  ggplot(aes(x= clade, y = peak, col= clade))+ 
+  geom_boxplot()+ 
+  geom_point()
+```
+
+```{r}
+clade.aov <- aov(peak ~ clade, data= orig_data)
+summary(clade.aov)
+```
+p-value is 0.154
+
+```{r}
+clade.conc.aov <- aov(peak_conc ~ clade, data = orig_data)
+summary(clade.conc.aov)
+```
+p. value is 0.152
+#### NO STAT SIG FOR clade####
+
+# Body mass
+
+```{r}
+orig_data %>% 
+  ggplot(aes(x = bodymass, y = peak, col= species))+
+  geom_point()+
+  geom_smooth(method= 'lm', col = "black", se= FALSE)+ 
+  theme_classic()+ 
+  xlab("Body Mass (g)")+ 
+  ylab(bquote('Nectar Consumption '(g *g^-1 *hr^-1)))
+
+ggsave("ms_viz/body_mass_mfr.png")
+
+```
+
+```{r}
+mass.lm <- lm(peak ~ bodymass, data = orig_data)
+summary(mass.lm)
+```
+### statistically significant decrease in peak feeding in bigger birds### 
+peak = 0.87927 - 0.02952* body mass
+slope *
+intercept ***
+
+
+# migratory
+```{r}
+orig_data %>% 
+  ggplot(aes(x= migratory, y = peak, col= migratory))+ 
+  geom_boxplot()+ 
+  geom_point()
+
+orig_data %>% 
+  ggplot(aes(x= migratory, y = peak_conc, col= migratory))+ 
+  geom_boxplot()+ 
+  geom_point()
+```
+
+```{r}
+migration.aov <- aov(peak ~ migratory, data = orig_data)
+summary(migration.aov)
+```
+p-value is 0.609
+
+```{r}
+migration.conc.aov <- aov(peak_conc ~ migratory, data = orig_data)
+summary(migration.conc.aov)
+```
+p-value 0.112
+
+# elevation 
+```{r}
+orig_data %>% 
+  ggplot(aes(x= elevation, y = peak, col= elevation))+ 
+  geom_boxplot()+ 
+  geom_point()
+
+orig_data %>% 
+  ggplot(aes(x= elevation, y = peak_conc, col= elevation))+ 
+  geom_boxplot()+ 
+  geom_point()
+```
+
+```{r}
+elevation.aov <- aov(peak ~ elevation, data = orig_data)
+summary(elevation.aov)
+```
+p-value 0.271
+
+```{r}
+elevation.conc.aov <- aov(peak_conc ~ elevation, data=orig_data)
+summary(elevation.conc.aov)
+```
+p-value is 0.445
+
+# ecological role 
+```{r}
+eco.aov <- aov(peak ~ ecorole, data = orig_data)
+summary(eco.aov)
+```
+p-value is 0.0601
+
+```{r}
+eco.peak.aov <- aov(peak_conc ~ ecorole, data = orig_data)
+summary(eco.peak.aov)
+```
+p-value 0.336
+
+
+# torpor use 
+Mass summaaries use means, so need to use the prepped data 
+use prepped_data$delta_mass_win
+
+```{r}
+torpor <- read.csv("final_exploration/torpor_use.csv")
+```
+
+```{r}
+torpor_data <- prepped_data %>% 
+  left_join(torpor, by = "individual")
+```
+
+```{r}
+torp.aov <- aov(delta_mass_wintreat ~ torpor_use, data = torpor_data)
+summary(torp.aov)
+```
+

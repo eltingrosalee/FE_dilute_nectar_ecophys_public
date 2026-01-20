@@ -1,0 +1,119 @@
+---
+title: "0_functions"
+author: "Rosalee Elting"
+date: "2025-09-24"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# Functions
+## Load Cell Processing Function
+```{r}
+#set path to folder with files interested in
+path = here("./0_data/sea_bird_csv")
+#creates a vector with all the file names
+file.names = data.frame(dir(path))
+
+
+lc_function<- function(filename) {
+  lc_data <- read_csv(filename)
+  lc_data_org <- lc_data %>% 
+  #add statement for how to rename columns based on location not previous name 
+  setNames(., c('timestamp','row_no','feeder_g', 'bird_g')) %>%
+  #remove all NAs in data (is every other line from Arduino)
+  filter(!is.na(bird_g)) %>%
+  #assign an integer to every row (Arduino spits out as values, but some are negative and some are positive)
+  rowid_to_column(var="sample_count") %>% 
+  #remove first row of text
+  slice(-1) %>%
+  #remove timestamp columns no longer needed. 
+  dplyr::select(-c(2:3)) %>%
+  #assign an activity to each sample based on if the bird is on the perch or not
+  mutate(activity_canna= ifelse(bird_g > 4.0, "rest", "active")) %>%
+  mutate(activity_seru = ifelse(bird_g > 3.2, "rest", "active")) %>%
+  #add a column with the bird ID. This has a wide range and needs to be cleaned up, but will likely be easier to do in the rbind df once all in one place! This works for all, but for some birds has some spare characters. 
+  mutate(MFR_ID = substring(filename, 14,20)) %>%
+    #cleaning up characters for SERU06-08. Works for all SERU (04-08). Works for CAANA02-03. 
+  mutate(MFR_ID = gsub(MFR_ID, pattern = "*_", replacement = "")) %>%
+    # CANNA needs last "t" taken off end of string. Decided to do replacement with CANNA01, as it was not originally named. 
+  mutate(MFR_ID = ifelse(str_sub(MFR_ID,-1,-1)=="t", "CANNA01", MFR_ID)) %>%
+  #next three rows using filename to add a column of nectar concentration 
+  mutate(nect_conc = str_sub(filename, -5, -5)) %>%
+  mutate(nect_conc = ifelse(str_sub(nect_conc,1,1)=="0", "10", nect_conc)) %>%
+  mutate(nect_conc = as.numeric(nect_conc)) %>%
+    #confirming all data fields are numeric that should be
+  mutate(sample_count = as.numeric(sample_count)) %>% 
+  mutate(bird_g = as.numeric(bird_g)) %>% 
+  mutate(feeder_g = as.numeric(feeder_g))
+  return(lc_data_org)}
+```
+## Drift Function
+```{r}
+drift_function <- function(file) {
+tail_data <- file %>% 
+  #selecting final 300 points of data set for the "tail" of zeroes 
+    tail(n = 300) %>%
+  #removing bird data for now, just getting code ironed out with feeder data only. 
+    dplyr::select(- c(bird_g, activity_canna, activity_seru)) %>% 
+  #join in the correction estimates from lab notebook 
+    inner_join(correction_est, by = c("MFR_ID", "nect_conc")) %>% 
+  #make a new column with these drifted "zero" feeder values for the tail values.Ht = head or tail, depending on which end of data this is.  
+    mutate(zero_ht = Zero_feeder_mass_final) %>%
+  #remove all other columns, might add some back in later. 
+    dplyr::select(- c(trial_start_time, trial_end_time, Zero_feeder_mass_initial, Zero_feeder_mass_final, Zero_perch_mass_initial, Zero_perch_mass_final))
+    
+#Manipulating head of data, and later joining in the tail. 
+drift_corr <- file %>%
+  head(n =300) %>%
+  #renaming the file I have now. LC data cleans this up so not relevant and can be removed from the function. 
+    #mutate(MFR_ID = "SERU04") %>% 
+  #only selecting feeder data, no bird or activity data. 
+  dplyr::select(- c(bird_g, activity_canna, activity_seru)) %>%
+  #join in the correction estimates from lab notebook
+    inner_join(correction_est, by = c("MFR_ID", "nect_conc")) %>%
+  #adding in the recorded (notebook) zero value for the head here. This is for feeder, but can use perch if measuring bird measurement drift. Ht = either head or tail correction, depending on sample number. 
+    mutate(zero_ht = Zero_feeder_mass_initial) %>% 
+  #remove all other columns, might add some back in later. 
+    dplyr::select(- c(trial_start_time, trial_end_time, Zero_feeder_mass_initial, Zero_feeder_mass_final, Zero_perch_mass_initial, Zero_perch_mass_final)) %>% 
+  #join back in tail data that has been cleaned above
+    full_join(tail_data) %>% 
+  #mutate columns so they are numberic, not characters
+  mutate(feeder_g = as.numeric(feeder_g)) %>% 
+  mutate(zero_ht = as.numeric(zero_ht)) %>%
+  #finding the absolute difference between the feeder weight and the zero values at the initial and final zero values. Allows me to filter out measurements that weren't at zero, such as when a bird lands on the perch (for bird data, for feeder data should be already quite clean) 
+  mutate(find_out = abs(feeder_g - zero_ht)) %>% 
+  subset(find_out <0.1)
+  
+#creating a linear model from the drift values identified above. 
+#section below with do(tidy...) command also does this. Likely can remove the following: 
+drift_model <- lm(feeder_g ~ sample_count, data = drift_corr)
+summary(drift_model)
+
+#this following section shows same data a drift_model, but immediately input into a df. 
+#trying here to determine each variable based on location of summary drift model, then input into a data frame called drift_summaries #summarize drift model below, shows same results as drift_model above, but in a data frame, including standard errors, p-values. 
+
+drift_summaries <- drift_corr %>% 
+   group_by(MFR_ID, nect_conc) %>% 
+  do(tidy(lm(feeder_g ~ sample_count, data = .)))
+ 
+#drift formulas is a simplified data frame with just the Intercept and slope for the given drift for that bird at that concentration. For statistics of these, see drift_summaries. 
+drift_formulas <- drift_summaries %>%
+  dplyr::select(MFR_ID, nect_conc, term, estimate) %>% 
+  pivot_wider(names_from = term, values_from= estimate) %>%
+  setNames(., c('MFR_ID','nect_conc','intercept', 'slope')) %>% 
+  mutate(intercept = as.numeric(intercept)) %>%
+  mutate(slope = as.numeric(slope))
+
+#use full data sheet (ls_data_org), adding column with adjusted values based on linear model (calls on drift_formulas)
+lc_data_adj <- file %>% 
+  mutate(adj_feeder_g = feeder_g - (sample_count*drift_formulas$slope) + drift_formulas$intercept)
+
+#return(lc_data_adj)
+}
+```
+
+
+

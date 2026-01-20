@@ -1,0 +1,184 @@
+---
+title: "0_lc_drift_functions"
+author: "Rosalee Elting"
+date: "2025-10-23"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+
+```{r}
+library(dplyr)
+```
+
+This is not processing any data! Just run this code to define the functions.
+
+# Cleans load cell data 
+Pasted from the Seattle coes (mfr_code_sea.Rmd) in other project 
+```{r, lc-processing-funtion}
+lc_function<- function(filename) {
+  lc_data <- read.csv(filename)
+  base_filename <- basename(filename)
+  mfr_id_extracted <- str_extract(base_filename, "^[A-Z]+[0-9]*")
+  nect_conc_extracted <- as.numeric(str_extract(base_filename, "[0-9]+(?=\\.csv)"))
+  
+  lc_data_org <- lc_data %>% 
+  setNames(., c('timestamp','row_no','feeder_g', 'bird_g')) %>% #based on col
+  filter(!is.na(bird_g)) %>%
+  rowid_to_column(var="sample_count") %>% #integer to tow
+  slice(-1) %>%   #remove first row of text
+  select(-c(2:3)) %>% #timestamp cols
+  mutate(activity_canna= ifelse(bird_g > 4.0, "rest", "active")) %>% #assign activity for annas
+  mutate(activity_seru = ifelse(bird_g > 3.2, "rest", "active")) %>% # for rufous
+  mutate(MFR_ID = mfr_id_extracted) %>%
+  mutate(nect_conc = as.numeric(nect_conc_extracted)) %>%
+  mutate(sample_count = as.numeric(sample_count)) %>% 
+  mutate(bird_g = as.numeric(bird_g)) %>% 
+  mutate(feeder_g = as.numeric(feeder_g))
+  return(lc_data_org)}
+```
+
+# Drift correction 
+Drift estimates from the field notebook
+```{r}
+correction_est <- read.csv("./0_data/MFR_drift_values_92922.csv")
+```
+
+Drift function 
+```{r, drift-correction-function}
+drift_function <- function(lc_data_org) {
+  #diagnostic code 
+   # Check what we're starting with
+  print(paste("Starting with", nrow(lc_data_org), "rows"))
+  print(paste("MFR_ID:", unique(lc_data_org$MFR_ID)))
+  print(paste("nect_conc:", unique(lc_data_org$nect_conc)))
+  
+tail_data <- lc_data_org %>%
+    tail(n = 300) %>% #final 300 points
+    dplyr::select(- c(bird_g, activity_canna, activity_seru)) %>% # only feeder data
+    inner_join(correction_est, by = c("MFR_ID", "nect_conc")) %>% #notebook corr estimates
+    mutate(zero_ht = Zero_feeder_mass_final) %>% #drifted tail values 
+    dplyr::select(- c(trial_start_time, trial_end_time, Zero_feeder_mass_initial, Zero_feeder_mass_final, Zero_perch_mass_initial, Zero_perch_mass_final)) #remove other cols
+
+print(paste("Tail data after join:", nrow(tail_data), "rows")) #diagnostic
+    
+drift_corr <- lc_data_org %>%
+  head(n =300) %>% 
+  dplyr::select(- c(bird_g, activity_canna, activity_seru)) %>% #feeder data
+    inner_join(correction_est, by = c("MFR_ID", "nect_conc")) %>% #notebook corr estimates
+    mutate(zero_ht = Zero_feeder_mass_initial) %>%  
+    dplyr::select(- c(trial_start_time, trial_end_time, Zero_feeder_mass_initial, Zero_feeder_mass_final, Zero_perch_mass_initial, Zero_perch_mass_final)) %>% #remove other cols
+    full_join(tail_data) #add in tail data
+  
+print(paste("After full_join:", nrow(drift_corr), "rows")) #diagnostic 
+ 
+drift_corr <- drift_corr %>%
+    mutate(feeder_g = as.numeric(feeder_g)) %>% 
+    mutate(zero_ht = as.numeric(zero_ht)) %>%
+    mutate(find_out = abs(feeder_g - zero_ht))
+print(paste("Range of find_out values:", min(drift_corr$find_out, na.rm=T), "to", max(drift_corr$find_out, na.rm=T)))
+
+drift_corr <- drift_corr %>%
+    subset(find_out <0.5)
+  
+  print(paste("After subset:", nrow(drift_corr), "rows"))
+ 
+  # mutate(feeder_g = as.numeric(feeder_g)) %>% 
+  # mutate(zero_ht = as.numeric(zero_ht)) %>%
+  # mutate(find_out = abs(feeder_g - zero_ht)) %>% #abolute zero in head/tail, not use bird data in lm
+  # subset(find_out <0.5)
+  
+drift_model <- lm(feeder_g ~ sample_count, data = drift_corr) #lm from head/tail values
+summary(drift_model)
+
+#this following section shows same data a drift_model, but immediately input into a df. 
+#trying here to determine each variable based on location of summary drift model, then input into a data frame called drift_summaries #summarize drift model below, shows same results as drift_model above, but in a data frame, including standard errors, p-values. 
+
+drift_summaries <- drift_corr %>% 
+   group_by(MFR_ID, nect_conc) %>% 
+  do(tidy(lm(feeder_g ~ sample_count, data = .)))
+ 
+#drift formulas is a simplified data frame with just the Intercept and slope for the given drift for that bird at that concentration. For statistics of these, see drift_summaries. 
+drift_formulas <- drift_summaries %>%
+  dplyr::select(MFR_ID, nect_conc, term, estimate) %>% 
+  pivot_wider(names_from = term, values_from= estimate) %>%
+  setNames(., c('MFR_ID','nect_conc','intercept', 'slope')) %>% 
+  mutate(intercept = as.numeric(intercept)) %>%
+  mutate(slope = as.numeric(slope))
+
+#use full data sheet (ls_data_org), adding column with adjusted values based on linear model (calls on drift_formulas)
+lc_data_adj <- lc_data_org %>% 
+  mutate(adj_feeder_g = feeder_g - (sample_count*drift_formulas$slope) + drift_formulas$intercept)
+return(lc_data_adj)
+}
+
+```
+
+# Truncating Code 
+Function to truncate feeding into first half and final consumption. 
+```{r, truncating_function}
+trunc_function <- function(lc_data_adj) {
+trunc_data <- lc_data_adj %>% 
+  mutate(species = if_else(str_sub(MFR_ID, 1,1)== "C", "CAAN", "SERU")) %>% #ind name
+  filter(adj_feeder_g > 11) %>% # filter out zeroes (used in drift correction, not feeder data)
+  filter(adj_feeder_g < 25) %>%
+  mutate(row_diff = adj_feeder_g - lag(adj_feeder_g)) %>% #lag between rows
+  group_by(MFR_ID, nect_conc) %>% 
+  rowid_to_column(var = "trunc_count") %>% 
+  mutate(trunc_count = as.numeric(trunc_count))
+
+last_thirty <- trunc_data %>% 
+  filter(trunc_count > ((nrow(trunc_data))/2)) %>% 
+  ##filter out values with steep slopes (big differences); could likely make a smaller number. 
+  filter(abs(row_diff) < 0.001) %>%
+  #remutate to get row difference with shortened values. 
+  mutate(row_diff = adj_feeder_g - lag(adj_feeder_g)) %>% 
+  #refilter for differences again. 
+  filter(abs(row_diff) < 0.001) %>%
+  #renumber trucated data- still can use sample count for actual location in original file. requires removing then adding the column back in to renumber.
+  select(-c(trunc_count)) %>%
+  rowid_to_column(var= "trunc_count") %>%
+  mutate(avg_head = mean(head(adj_feeder_g), n=10)) %>%
+  mutate(avg_tail = mean(tail(adj_feeder_g), n=50)) %>%
+  mutate(avg_head = as.numeric(avg_head)) %>%
+  mutate(avg_tail = as.numeric(avg_tail))
+
+first_thirty <- trunc_data %>% 
+  filter(trunc_count < ((nrow(trunc_data))/2)) %>% 
+  ##filter out values with steep slopes (big differences); could likely make a smaller number. 
+  filter(abs(row_diff) < 0.001) %>%
+  #remutate to get row difference with shortened values. 
+  mutate(row_diff = adj_feeder_g - lag(adj_feeder_g)) %>% 
+  #refilter for differences again. 
+  filter(abs(row_diff) < 0.001) %>%
+  #renumber trucated data- still can use sample count for actual location in original file. requires removing then adding the column back in to renumber.
+  select(-c(trunc_count)) %>%
+  rowid_to_column(var= "trunc_count") %>%
+  mutate(avg_head = mean(head(adj_feeder_g), n=10)) %>%
+  mutate(avg_tail = mean(tail(adj_feeder_g), n=50)) %>%
+  mutate(avg_head = as.numeric(avg_head)) %>%
+  mutate(avg_tail = as.numeric(avg_tail))
+
+######
+last_thirty_summ <- last_thirty %>%
+  distinct(avg_head, avg_tail, MFR_ID, nect_conc) %>% 
+  mutate(nectar_consumption_g = avg_head - avg_tail) %>%
+  dplyr::rename(lt_cons_g = nectar_consumption_g) %>%
+  dplyr::rename(lt_avg_head = avg_head) %>% 
+  dplyr::rename(lt_avg_tail =avg_tail)
+
+first_thirty_summ <- first_thirty %>%
+  distinct(avg_head, avg_tail, MFR_ID, nect_conc) %>% 
+  mutate(nectar_consumption_g = avg_head - avg_tail) %>%
+  dplyr::rename(ft_cons_g = nectar_consumption_g) %>%
+  dplyr::rename(ft_avg_head = avg_head) %>% 
+  dplyr::rename(ft_avg_tail =avg_tail)
+
+trunc_summ <- full_join(last_thirty_summ, first_thirty_summ)
+return(trunc_summ)
+}
+```
+

@@ -1,0 +1,391 @@
+---
+title: "0_data_onboarding"
+author: "Rosalee Elting"
+date: "2025-09-24"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# Libraries
+```{r, results='hide'}
+library(tidyverse)
+library(lme4)
+library(lmerTest)
+library(reshape2)
+library(MetBrewer)
+library(plotrix)
+
+# time budget libraries
+library(tidyverse)
+library(lubridate)
+library(mgcv)
+library(reshape2)
+library(zoo)
+library(tibbletime)
+library(plyr)
+library(rprojroot)
+library(fs)
+library(here)
+library(dplyr)
+library(broom)
+library(gt)
+library(gtExtras)
+
+#nectar and energy budget model code
+library(gridExtra)
+library(grid)
+library(janitor)
+library(cowplot)
+library(pals)
+
+#piecewise regression
+library(segmented)
+
+#activity budgeting
+library(tidyverse)
+library(lme4)
+library(lmerTest)
+library(reshape2)
+library(MetBrewer)
+library(ggpubr)
+
+#anova
+library(ez)
+library(rstatix)
+
+#t.test
+library(dplyr)
+library(purrr)
+
+library(broom.mixed)
+library(dplyr)
+```
+
+
+# LOAD DATA
+```{r, results='hide'}
+###SEATTLE###
+sea_data <- read_csv("./0_data/MFR_Data Sheet_UW_RE_9822.csv")
+#drift estimates (handwritten from field)
+correction_est <- read_csv("./0_data/MFR_drift_values_92922.csv")
+
+###ECUADOR AND AZ###
+orig_data <- read_csv("./0_data/mfr_csv_all.csv")
+
+###BOTH###
+clade_list <- read_csv("./0_data/clade_list_mfr.csv")
+
+###NECTAR AND ENERGY BUDGET###
+dlw_full <- read_csv("./0_data/dlw_shankar19_RLE_THCO_edit.csv")
+nectar <- read_csv("./0_data/holger_nectar_data.csv")
+bouts <- read.csv("./0_data/MFR_feeding_bouts.csv")
+eco_roles <- read.csv("./0_data/eco_roles.csv")
+
+```
+
+# PREP DATA
+Adding a column to clade list that is g species for figures 
+```{r}
+clade_list <- clade_list %>%
+  mutate(
+    formatted_species = str_replace(
+      species_name, 
+      "([A-Z])[a-z]+_([a-z]+)",
+      "\\1. \\2"
+    )
+  )
+```
+
+## Seattle 
+```{r}
+prepped_data_sea_comb <- sea_data %>%
+  #adding species column
+  mutate(species = if_else(str_sub(MFR_ID, 1,1)== "C", "CAAN", "SERU")) %>%
+  filter(MFR_ID == "CANNA01_T" | MFR_ID == "SERU04_T" | MFR_ID == "SERU06_T"| MFR_ID == "SERU07_T" | MFR_ID == "SERU08_T" | MFR_ID == "CAANA02_T" | MFR_ID == "CANNA03_T") %>%
+  #converting trial time from minutes into hours
+  mutate(trial_time= trial_time/60) %>%
+  #columns for adjusting consumption (to be for exactly 1 hour), also finding water, sucrose, and energy equivalents from consumption data. 
+  mutate(total_consumption = feeder_mass_initial_scale - feeder_mass_final_scale)%>%
+  mutate(site = if_else(str_sub(species, 1, 1)== "C", "UW", "CRP")) %>% 
+  mutate(individual = MFR_ID) %>% 
+  mutate(treatment_time = trial_time) %>% 
+  mutate(concentration = Nectar_conc) %>% 
+  mutate(initial_bird = bird_mass_initial) %>% 
+  mutate(final_bird = bird_mass_final) %>%
+  dplyr::select(site, species, individual, concentration, treatment_time, total_consumption, initial_bird, final_bird)
+```
+## AZ/EC/Merged SEA
+## Ecological roles DF
+```{r}
+names(eco_roles)[names(eco_roles) == "role"] <- "ecological_role"
+```
+
+### Creating a Prepped Data Sheet -- mreging Seattle data with AZ and Ecuador -- Assigning clades to both
+Adjusted values, different initial masses to compensate for not having this for every individual, and also mass specific measures.  
+```{r}
+prepped_data <- orig_data %>%
+  #column for clade, by using join statement and a second csv with a clade-species connection
+  full_join(prepped_data_sea_comb) %>%
+  mutate(species=recode(species, BBLH = "CYLA", BCHU = "ARAL", BLUH = "LACL", MAHU = "EUFU", THFA = "THCO")) %>% #recode species names to match updated clades
+  left_join(clade_list, by="species") %>%
+  #removing species with less than 3 individuals (CODE, COIR and HEVI all have just 2)
+  filter(!(species== "HEVI" | species == "CODE" | species == "COIR")) %>%
+  filter(!(individual == "HEJA_01" & concentration == "8")) %>% #remove short HEJA trial
+  #columns for adjusting consumption (to be for exactly 1 hour), also finding water, sucrose, and energy equivalents from consumption data. 
+  mutate(nectar_consumption_g = total_consumption/treatment_time)%>%
+  mutate(water_consumption_mL = (1-(0.01*concentration))*nectar_consumption_g) %>% 
+  mutate(sucrose_consumption_g = (0.01*concentration)*nectar_consumption_g) %>%
+  mutate(energy_obtained_kJ = 16.5*sucrose_consumption_g)%>%
+#making new column that is initial_mass_avail. It is either the initial_mass from actual recordings, or if this is not available, it is the average masses by species at each percentage. This was calculated in the csv and is the initial_bird_mean column. There is only only species (COIR) for which we don't have any data (only at 4%). Seattle birds have data for all, so will always use initial_bird, not a mean value. 
+  mutate(initial_bird_avail = coalesce(initial_bird, initial_bird_mean))%>%
+#making columns for mass-specific ("ms") consumption values. Uses initial_mass_avail values for this. 
+  mutate(nectar_consumption_ms = nectar_consumption_g/initial_bird_avail) %>%
+  mutate(water_consumption_ms = water_consumption_mL/initial_bird_avail) %>%
+  mutate(sucrose_consumption_ms = sucrose_consumption_g/initial_bird_avail) %>%
+  mutate(energy_obtained_ms = energy_obtained_kJ/initial_bird_avail)%>%
+#adding delta mass data, using the initial_bird and final_bird data, so only those for which I have full data.  
+  mutate(delta_mass_wintreat = (final_bird-initial_bird)/treatment_time) %>% 
+  mutate(formatted_species = ifelse(!is.na(species_name), 
+                                    paste0(str_sub(str_split_fixed(species_name, "_", 2)[,1], 1, 1), 
+                                           ". ", 
+                                           str_split_fixed(species_name, "_", 2)[,2]), 
+                                    NA))
+
+#add new column for concentrations as factors, not continuous variable. 
+prepped_data$concentration_f <- factor(prepped_data$concentration, levels= c("10","8","6","4","2"))
+
+```
+
+
+## Controls
+```{r, results='hide'}
+prepped_data_sea_cntrl <- sea_data %>%
+  #adding species column
+  mutate(species = if_else(str_sub(MFR_ID, 1,1)== "C", "CAAN", "SERU")) %>%
+  filter(MFR_ID == "CANNA01_C" | MFR_ID == "CANNA02_C" | MFR_ID == "CANNA03_C") %>%
+  #converting trial time from minutes into hours
+  mutate(treatment_time= trial_time/60) %>%
+  #columns for adjusting consumption (to be for exactly 1 hour), also finding water, sucrose, and energy equivalents from consumption data. 
+  mutate(nectar_consumption_g = (feeder_mass_initial_scale - feeder_mass_final_scale)/treatment_time)%>%
+  mutate(water_consumption_mL = (1-(0.01*Nectar_conc))*nectar_consumption_g) %>% 
+  mutate(sucrose_consumption_g = (0.01*Nectar_conc)*nectar_consumption_g) %>%
+  mutate(energy_obtained_kJ = 16.5*sucrose_consumption_g) %>% 
+  mutate(control_no = sub(".*_", "", trial_name)) %>%
+  mutate(control_no = as.numeric(control_no)) %>% 
+  mutate(individual = MFR_ID) %>% 
+  mutate(concentration = Nectar_conc)
+#Remove apce from column names 
+names(prepped_data_sea_cntrl) <- gsub(" ", "", names(prepped_data_sea_cntrl))
+
+prepped_data_sea_cntrl_2 <- prepped_data_sea_cntrl %>% 
+  mutate(initial_bird = bird_mass_initial - Zero_perch_mass_initial) %>% 
+  mutate(final_bird = bird_mass_final - Zero_perch_mass_final) %>%
+  mutate(nectar_consumption_ms = nectar_consumption_g/initial_bird) %>%
+  mutate(water_consumption_ms = water_consumption_mL/initial_bird) %>%
+  mutate(sucrose_consumption_ms = sucrose_consumption_g/initial_bird) %>%
+  mutate(energy_obtained_ms = energy_obtained_kJ/initial_bird)%>%
+  mutate(delta_mass_wintreat = (final_bird-initial_bird)/treatment_time) %>% 
+  mutate(trial_start_time = as.POSIXct(trial_start_time, format = "%H:%M:%S"))
+
+n_control <- length(unique(prepped_data_sea_cntrl_2$individual))
+```
+## Nectar Data
+
+```{r nectar-data-clean-and-summary}
+#clean df
+nectar_clean <- nectar %>%
+  row_to_names(row_number = 2) %>%
+  clean_names() %>%
+  mutate(brix = as.numeric(brix)) %>%
+  filter(brix > 0) %>%
+  filter(is.numeric(brix)) %>%
+  dplyr::select(site, species, brix, family) %>%
+  mutate(site=recode(site, Maquipucuna = "MA", SantaLucia = "SL"))
+
+#summary table
+nectar_summary <- nectar_clean %>%
+  group_by(site) %>%
+  dplyr::summarise(brix_min = min(brix), 
+            brix_max = max(brix),
+            brix_q10 = quantile(brix, c(0.1), na.rm=TRUE),
+            brix_q30 = quantile(brix, c(0.3), na.rm=TRUE),
+            brix_q50 = quantile(brix, c(0.5), na.rm=TRUE),
+            brix_q70 = quantile(brix, c(0.7), na.rm=TRUE),
+            brix_q90 = quantile(brix, c(0.9), na.rm=TRUE),
+            mean_brix = mean(brix), 
+            se_brix = std.error(brix))
+
+# calculating mean brix and binding back into table 
+mean_brix <- nectar_clean %>%
+  group_by(site) %>%
+  dplyr::summarise(mean_brix = mean(brix))
+
+# Join the mean values back to the original data
+nectar_clean_2 <- nectar_clean %>%
+  left_join(mean_brix, by = "site") %>% 
+  #column to determine if concentration is below or above experimental concentrations
+  mutate(below_10 = ifelse(brix <10, "below", "above"), 
+         below_bkpt = ifelse(brix < 4.061, "below", "above"),
+         below_highest_ndth= ifelse(brix < 11.4, "below", "above"))
+
+#df with only data of nectars <10% (experimental conditions)
+nectar_below <- nectar_clean_2 %>% 
+  filter(brix < 10)
+
+#export clean nectar samples, >0%
+write.csv(nectar_clean_2, "./2_incremental/filtered_nectar_data.csv")
+
+#also export even if 0% nectar for diversity measures 
+nectar_clean_3 <- nectar %>%
+  row_to_names(row_number = 2) %>%
+  clean_names() %>%
+  mutate(brix = as.numeric(brix)) %>%
+  dplyr::select(site, species, brix) %>%
+  mutate(site=recode(site, Maquipucuna = "MA", SantaLucia = "SL"))
+
+write.csv(nectar_clean_3, "./2_incremental/nectar_species_diversity.csv")
+```
+Exploring time of nectar data collection
+```{r}
+nectar_time <- nectar[4:3031,c(4,6,11)]
+colnames(nectar_time) <- c("site", "species", "time")
+
+nectar_time <- nectar_time %>% 
+  mutate(time_category = case_when(
+    time >= hms::as_hms("06:00:00") & time < hms::as_hms("09:00:00") ~ "early_morning",
+    time >= hms::as_hms("09:00:00") & time < hms::as_hms("12:00:00") ~ "late_morning",
+    time >= hms::as_hms("12:00:00") & time < hms::as_hms("14:00:00") ~ "early_afternoon",
+    time >= hms::as_hms("14:00:00") & time < hms::as_hms("17:00:00") ~ "late_afternoon",
+    time >= hms::as_hms("17:00:00") & time <= hms::as_hms("18:10:00") ~ "evening",
+    TRUE ~ NA_character_  # for any times outside the expected range
+  ))
+
+nectar_time %>% 
+  ggplot(aes(x = time))+
+  geom_histogram() + 
+  geom_density(stat = 'density') + 
+  facet_wrap(.~site)
+
+prop.table(table(nectar_time$time_category))
+
+```
+
+# GENERATE PROCESSED DF'S
+
+## Peak Feeding - Mass Specific 
+Calculating mean mass-specific maximum feeding rate for all species and individuals. 
+Remove this line when this code is working 
+```{r}
+peak_feed <- prepped_data %>% 
+  dplyr::select(formatted_species,species, individual, concentration_f, nectar_consumption_ms) %>% 
+  group_by(individual, concentration_f, species) %>% 
+  pivot_wider(names_from = concentration_f, values_from =  nectar_consumption_ms) %>% 
+  dplyr::rename(ten = "10", 
+         eight = "8", 
+         six= "6", 
+         four= "4", 
+         two= "2") %>% 
+  dplyr::mutate(peak = max(c_across(c(ten, eight, six, four, two)), na.rm = TRUE)) %>% 
+  mutate(peak_conc = case_when(ten == peak ~ '10',
+      eight == peak ~ '8',
+      six == peak ~ '6',
+      four == peak ~ '4',
+      two == peak ~ '2',
+      TRUE ~ NA_character_))
+
+#make this value a factor
+peak_feed$peak_conc <- factor(peak_feed$peak_conc, levels = c("10", "8", "6", "4", "2"))
+
+peak_feed_summ <- peak_feed %>% 
+  dplyr::mutate(peak = as.numeric(as.character(peak))) %>%
+  dplyr::group_by(species) %>%
+  dplyr::summarise(peak_fr = mean(peak, na.rm = TRUE), 
+                   se_fr = std.error(peak, na.rm = TRUE)) %>% 
+  left_join(clade_list, by = "species")
+
+
+
+
+#export both these df to phylo code folder 
+peaks_phylo <- peak_feed %>% 
+  select(formatted_species, species, individual, peak, peak_conc) %>% 
+  inner_join(clade_list, by = "species") %>% 
+  select(species_name, individual, peak, peak_conc)
+
+
+write.csv(peaks_phylo, "./2_incremental/peak_feed.csv")
+
+```
+
+## Piecewise Regression 
+With mass specific data averages
+
+Used for tables
+```{r}
+#subset of data for piece wise regression 
+piecewise_regress_data <- prepped_data %>%
+  dplyr::select(site, formatted_species, species, individual, concentration, clade, nectar_consumption_ms) %>% 
+  group_by(formatted_species, concentration) %>%
+  dplyr::summarise(nectar_consumption_ms = mean(nectar_consumption_ms))
+
+write.csv(piecewise_regress_data, "./2_incremental/piecewise_regress_data.csv")
+```
+
+ mass specific for model below 
+ Was going to log transform to remove skew, but then hard to interpret, If decide to log transform in end, can do here. 
+```{r}
+#subset of data for piece wise regression 
+piecewise_regress_data_ms <- prepped_data %>%
+  dplyr::select(site, species, individual, concentration, clade, nectar_consumption_ms) %>%
+  group_by(species, concentration) %>%
+  dplyr::summarise(nectar_consumption_ms = mean(nectar_consumption_ms))
+
+#create a version with species name for phylogeny
+phylo_export <- prepped_data %>%
+  dplyr::select(site, species, individual, concentration, clade, nectar_consumption_ms, species_name) %>% 
+  group_by(species_name, concentration) %>%
+  dplyr::summarise(nectar_consumption_ms = mean(nectar_consumption_ms))
+
+write.csv(phylo_export, "./2_incremental/breakpoint_data_ms.csv")
+```
+
+## Individuals and Mean/SD
+```{r}
+individuals <- prepped_data %>% 
+  dplyr::select(formatted_species, species, site, individual) %>% 
+  group_by(individual, site, species)
+
+#this individual df has old species names in individuals. 
+unique(individuals$individual)
+
+
+#unique combination of site and species 
+site_species <- unique(individuals[c("site", "species")])
+
+#no species seen at multiple sites, can add n of each species and then inner join into table 
+n_by_species <- data.frame(
+  species = c("CYLA", "ARAL", "LACL", "EUFU", "HEIM", "URBE", "FLME", "HEJA", "THCO", "PHYA", "AGCU", "METY","CAAN", "SERU"),
+  n = c(5, 4, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 3, 4)
+)
+
+
+mean_sd <- prepped_data %>% 
+  filter(concentration == 10) %>%
+  filter(!is.na(initial_bird)) %>%
+  group_by(formatted_species, species) %>%
+  summarise_at(vars(initial_bird), list(mean = mean, sd = sd)) %>% 
+    left_join(clade_list, by = "species") %>%
+  left_join(site_species, by = "species") %>%
+  left_join(n_by_species, by= "species") %>% 
+  select(-formatted_species.y) %>% 
+  mutate(formatted_species = formatted_species.x)
+
+```
+Overall prepped data
+```{r}
+write.csv(prepped_data, "./2_incremental/prepped_data.csv")
+```
+

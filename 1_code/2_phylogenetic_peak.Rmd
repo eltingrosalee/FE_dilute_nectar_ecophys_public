@@ -1,0 +1,305 @@
+---
+title: "mfr_phylo"
+author: "Rosalee Elting"
+date: "2024-07-11"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+Anusha's code: https://github.com/nushiamme/Hummingbird_allometry
+Steps: we're going to run a regular test and compare with a piecewise pgls for statistical significance( and will report the lambda). 
+# Step 1: Load libraries 
+```{r}
+library(phytools)
+library(ape)
+library(caper)
+library(tidytree)
+#library(treeio)
+library(tidytree)
+library(segmented)
+
+#for AS code
+library(MCMCglmm)
+library(nlme)
+library(geiger)
+library(RColorBrewer)
+library(ggplot2)
+library(stringr)
+library(dplyr)
+
+```
+
+# Step 2: Get phylogeny
+As a nexus file, get into wd
+```{r}
+fr_data <- read.csv("./2_incremental/breakpoint_data_ms.csv")
+fr_peaks <- read.csv("./2_incremental/peak_feed.csv")
+clade_list <- read.csv("./0_data/clade_list_mfr.csv")
+
+```
+
+
+```{r}
+# Read the tree file
+tree <- read.tree("./0_data/hum294_forAlejo.tre")
+
+# Convert to a tidy data frame
+tree_tidy <- as_tibble(tree)
+
+# Clean species names
+tree_tidy <- tree_tidy %>%
+  mutate(
+    label = gsub("'", "", label),  # Remove single quotes
+    label = sub("^([A-Za-z]+)\\.([A-Za-z]+).*", "\\1_\\2", label)  # Keep only genus and species, join with underscore
+  )
+
+
+# Species I'm using in this work 
+my_species <- c("Aglaeactis_cupripennis",
+"Cynanthus_latirostris",
+"Arch_alexandri",
+"Lampornis_clemenciae", 
+"Calypte_anna",
+"Florisuga_mellivora",
+"Heliodoxa_imperatrix",
+"Heliodoxa_jacula",
+"Eugenes_fulgens",
+"Metallura_tyrianthina",
+"Phaethornis_yaruqui",
+"Selasphorus_rufus",
+"Thalurania_colombica",
+"Urosticte_benjamani")
+```
+Function to clean species names in both df 
+```{r}
+clean_species_name <- function(name) {
+  name %>%
+    str_replace_all("\\.", "_") %>%  # Replace dots with underscores
+    str_remove("^_") %>%             # Remove leading underscore if present
+    str_remove_all("'") %>%          # Remove any single quotes
+    str_trim() %>%                   # Trim whitespace
+    str_to_lower()                   # Convert to lowercase for case-insensitive matching
+}
+
+
+# Clean up my_species
+my_species_cleaned <- sapply(my_species, clean_species_name)
+
+
+# Convert tree_tidy to a phylo object if it's not already
+if (!inherits(tree_tidy, "phylo")) {
+  tree <- as.phylo(tree_tidy)
+} else {
+  tree <- tree_tidy
+}
+
+# Clean up tree tip labels
+tree$tip.label <- clean_species_name(tree$tip.label)
+
+# Find the tips to keep
+tips_to_keep <- which(tree$tip.label %in% my_species_cleaned)
+```
+
+
+# Step 3: Prune and clean Tree
+number: tip of the tree
+copy-paste: match my data to the phylogeny 
+Function: drop tip(list numbers you don't need)
+"Binomial" column: column name of genus_species, check species name and spelling
+run and check if tree is only your species, make a new nexus file 
+```{r}
+# Prune the tree
+pruned_tree <- keep.tip(tree, tips_to_keep)
+
+# Convert back to tidy format
+tree_tidy_subset <- as_tibble(pruned_tree)
+
+# Restore original capitalization
+tree_tidy_subset <- tree_tidy_subset %>%
+  mutate(label = my_species[match(label, my_species_cleaned)])
+
+# Check the results
+print(paste("Number of species in tree_tidy_subset:", nrow(filter(tree_tidy_subset, !is.na(label)))))
+print("Species in tree_tidy_subset:")
+print(tree_tidy_subset$label[!is.na(tree_tidy_subset$label)])
+
+# Check for any species from my_species that didn't make it into the subset, this might not work well if "my_species" are still capitalized
+missing_species <- setdiff(my_species, tree_tidy_subset$label)
+if(length(missing_species) > 0) {
+  print("Species from my_species not found in tree_tidy:")
+  print(missing_species)
+} #currently no species missing 
+
+```
+
+# Fixing up tree to remove ultrametric and any polytomies
+Here I need a phylo class item, so using pruned_tree, not the tidy tibble 
+```{r}
+print(is.ultrametric(pruned_tree))
+print(is.binary(pruned_tree))
+
+# If the tree isn't ultrametric or has polytomies, we can try to fix it
+if (!is.ultrametric(pruned_tree) || !is.binary(pruned_tree)) {
+  pruned_tree <- multi2di(pruned_tree)  # Resolve polytomies
+  pruned_tree <- force.ultrametric(pruned_tree)  # Make ultrametric
+}
+```
+
+
+Check for missing branch lengths
+```{r}
+if (is.null(pruned_tree$edge.length)) {print("Tree is missing branch lengths. Please check your tree file.")}      else {print("looks good!")}
+#looks like all pruned tree edges have a length 
+
+```
+
+# Step 4:  Checking for a phylogenetic signal of peak feeding and concentration where it happens. 
+Here I  need to use the data on peak feeding to check for a phylogenetic signal. If use all the data for the feeding concentrations, then it's jsut a mean of all the feeding rates for a species. I really want to test for a phylogenetic signal in 1) the value of the peak and 2) the concentration where the peak happens. 
+```{r}
+#prepare the data
+#feeding peaks
+fr_peaks_tidy <- fr_peaks %>% 
+  mutate(species_name = tolower(species_name)) %>% #all g_s lowercase
+  mutate(species_name = recode(species_name, archilochus_alexandri = "arch_alexandri" , urosticte_benjamini = "urosticte_benjamani"))
+#feeding rates (for gls later)
+fr_data_tidy <- fr_data %>% 
+  mutate(species_name = tolower(species_name)) %>% #all g_s lowercase
+  mutate(species_name = recode(species_name, archilochus_alexandri = "arch_alexandri" , urosticte_benjamini = "urosticte_benjamani")) #to match tree labels
+
+#mean peak feeding rate per species 
+peak_fr_means <- aggregate(peak ~ species_name, data = fr_peaks_tidy, FUN = mean)
+rownames(peak_fr_means) <-  peak_fr_means$species_name
+
+#mean concentration where peak met 
+conc_fr_means <- aggregate(peak_conc ~ species_name, data = fr_peaks_tidy, FUN = mean)
+rownames(conc_fr_means) <-  conc_fr_means$species_name
+
+#ensure the data matches the tree
+#if true for one of df it should be true for both sing both came from the same df. Here only testing with peak_mean_fr
+  matching_species <- intersect(pruned_tree$tip.label, rownames(peak_fr_means)) #all now match 
+  #fr_means_matched <- fr_means[matching_species, ] #looks like the same as fr_means, this is in case any didn't match
+  pruned_tree_matched <- keep.tip(pruned_tree, matching_species) #should now be the same tree
+  identical(pruned_tree, pruned_tree_matched) #returns true! 
+ 
+#run the phylogenetic signal test on peak feeding
+peak_fr_means <- peak_fr_means[pruned_tree_matched$tip.label, ] #using matched here in case ever not true
+peak_physig_result <- phytools::phylosig(pruned_tree_matched, peak_fr_means$peak, method = "lambda", test = TRUE) 
+print(peak_physig_result)
+
+peak_physig_result_k <- phytools::phylosig(pruned_tree_matched, peak_fr_means$peak, method = "K", test = TRUE)
+print(peak_physig_result_k)
+
+
+#run the phylogenetic signal test on concnetration where peak met
+
+conc_fr_means <- conc_fr_means[pruned_tree_matched$tip.label, ] #using matched here in case ever not true
+conc_physig_result <- phytools::phylosig(pruned_tree_matched, conc_fr_means$peak_conc, method = "lambda", test = TRUE) 
+print(conc_physig_result)
+
+conc_physig_result_k <- phytools::phylosig(pruned_tree_matched, conc_fr_means$peak_conc, method = "K", test = TRUE)
+print(conc_physig_result_k)
+
+```
+Results as of 9/24/25: 
+##### Peak Feeding Rate
+*Results $\lambda$*
+Phylogenetic signal lambda : 1.11792 
+logL(lambda) : 6.67165 
+LR(lambda=0) : 2.14215 
+P-value (based on LR test) : 0.143301
+*Results $K$*
+Phylogenetic signal K : 0.763604 
+P-value (based on 1000 randomizations) : 0.263
+##### Peak Concentration
+*Results $\lambda$*
+Phylogenetic signal lambda : 4.15722e-05 
+logL(lambda) : -19.2693 
+LR(lambda=0) : -0.000123668 
+P-value (based on LR test) : 1
+
+*Results $K$*
+Phylogenetic signal K : 0.708416 
+P-value (based on 1000 randomizations) : 0.217
+
+*Interpretation*
+$\lambda$ and $K$ values show phylogenetic signal, but these valuse are not statistically significant for one of many reasons (can be sample size of 14 out of 360 species with density in some clades and no representation in others)
+
+# Step 5: Phylogenetic Linear Models
+Segmented Phylogenetic Regression-- this doesn't work. Moving forward, use the break point from the main manuscript to break the data into two data frames (above and below breakpoint), then do two gls() models on each part of the data and report on the significance of that. 
+
+Prepare data into two subsets- more or less than breakpoint
+```{r}
+#break up data into two data frames, one for above and one for below breakpoint concentrations 
+#breakpoint from segmented model (not phylogenetically corrected)
+b.p <- 4.061
+#data is fr_data_tidy 
+#feeding rates greater/earlier than breakpoint
+fr_sub_gr8 <- fr_data_tidy %>%
+  filter(concentration > b.p)
+
+#feeding rates later/less than breakpoint
+fr_sub_ls <- fr_data_tidy %>% 
+  filter(concentration < b.p)
+```
+
+Fit gls
+
+```{r}
+plm_gr8 <- gls(nectar_consumption_ms ~ concentration, 
+           fr_sub_gr8, 
+           correlation = corPagel(1, phy = pruned_tree_matched, form = ~ species_name),
+           method = "ML")
+summary(plm_gr8)
+
+plm_ls <- gls(nectar_consumption_ms ~ concentration, 
+           fr_sub_ls, 
+           correlation = corPagel(1, phy = pruned_tree_matched, form = ~ species_name),
+           method = "ML")
+summary(plm_ls)
+
+```
+
+# Step 6: Generate Figure from Model Data
+Using a modified code from the figure to generate mass-adjusted break point 
+Create predicted data with standard errors
+```{r}
+# Create prediction data frames for each model
+pred_data_high <- data.frame(
+  concentration = seq(max(fr_data_tidy$concentration), 4.8, length.out = 1000)
+)
+pred_data_low <- data.frame(
+  concentration = seq(4.8, min(fr_data_tidy$concentration), length.out = 1000)
+)
+# Add predicted values
+pred_data_high$predicted <- predict(plm_gr8, newdata = pred_data_high)
+pred_data_low$predicted <- predict(plm_ls, newdata = pred_data_low)
+
+# Combine prediction data
+pred_data <- rbind(pred_data_high, pred_data_low)
+
+#slope st error before and after break points
+s_gr8 <- -0.0380312
+s_e_gr8 <- 0.00637548
+s_ls <- 0.0466007
+s_e_ls <- 0.01311212
+
+
+#intercept st error before and after break points 
+i_gr8 <- 0.8583897
+i_e_gr8 <- 0.06015399
+i_ls <- 0.4538467
+i_e_ls <- 0.07594467
+
+
+#setting formulas to equal the breakpoint for the phylogenetically corrected is actually 4.8
+b.p <- 4.8
+cutoff <- b.p
+
+#adding standard error data to the model.data df
+gls.model.data <- pred_data %>% 
+  mutate(fit_plus_se = ifelse(concentration <= b.p, ((i_ls + i_e_ls)+ concentration*(s_ls + s_e_ls)), ((i_gr8 + i_e_gr8)+ concentration*(s_gr8 + s_e_gr8)))) %>% 
+  mutate(fit_minus_se = ifelse(concentration <= b.p, ((i_ls - i_e_ls)+ concentration*(s_ls - s_e_ls)), ((i_gr8 - i_e_gr8)+ concentration*(s_gr8 - s_e_gr8))))
+         
+```

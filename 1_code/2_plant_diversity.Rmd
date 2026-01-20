@@ -1,0 +1,87 @@
+---
+title: "2_plant_diversity"
+author: "Rosalee Elting"
+date: "2025-10-24"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# Libraries 
+```{r}
+library(tidyverse)
+library(dplyr)
+
+```
+
+# Reading data 
+Nectar data used in this study, processed in 0_data_onboarding 
+```{r}
+paper_nect <- read.csv("./2_incremental/nectar_species_diversity.csv")
+```
+
+updated nectar data from transects and camera sampling 
+```{r}
+camera <- read.csv("./0_data/EPHI_filmed_plants_StLu_Maqui.csv")
+transect <- read.csv("./0_data/EPHI_transects_StLu_Maqui.csv")
+
+```
+
+# combine transect and camera data
+Denote which source the data came from. 
+```{r}
+camera_lab <- camera %>% 
+  mutate(source = "camera")
+
+transect_lab <- transect %>% 
+  mutate(source = "transect")
+```
+
+merge and shorten names to match the data used in the paper (group two SL sites)
+```{r}
+site_plants <- bind_rows(camera_lab, transect_lab) %>% 
+  mutate(site_short = ifelse(site == "Maquipucuna", "MA", "SL" ))
+```
+
+# get percentage of plants represented by nectar data
+by site
+```{r}
+nectar_by_site <- paper_nect %>% 
+  distinct(site, species) %>% 
+  mutate(has_nectar = TRUE)
+
+#base r calc coverage
+# Create the joined dataframe and calculate coverage
+sampling_coverage <- site_plants %>%
+  distinct(site_short, plant_species) %>%
+  left_join(nectar_by_site, by = c("site_short" = "site", "plant_species" = "species")) %>%
+  split(.$site_short) %>%
+  lapply(function(df) {
+    data.frame(
+      site_short = unique(df$site_short),
+      total_plants = nrow(df),
+      plants_with_nectar = sum(df$has_nectar == TRUE, na.rm = TRUE),
+      percentage = round((sum(df$has_nectar == TRUE, na.rm = TRUE) / nrow(df)) * 100, 2)
+    )
+  }) %>%
+  do.call(rbind, .)
+
+print(sampling_coverage)
+```
+
+
+There are 74 plant species seen with nectar that match those at a given site. But we actually sampled nectar from more plant species: 
+```{r}
+n_distinct(paper_nect$species)
+```
+79 species! manuscript has been updated with this number. 
+Distinct families 
+```{r}
+n_distinct(nectar_clean$family)
+
+
+
+```
+

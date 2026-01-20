@@ -1,0 +1,375 @@
+---
+title: "4_activity_nectar_models_Bayes"
+author: "Rosalee Elting"
+date: "2025-09-25"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+probably using dlw_bird_data generated in 2_energy_budget.Rmd. 
+```{r}
+library(dplyr)
+library(tidybayes)
+library(tidyverse)
+library(plotrix)
+library(broom)
+library(purrr)
+```
+# Checking data for normal distribution 
+Will be using full data for the following:
+DEE: dlw_full (but need to mass adjusted column which is kj_dayg)
+Feeding Rate: peak_feed
+Body Mass: prepped_data$initial_bird
+
+DEE 
+```{r}
+data <- dlw_full$kJ_dayg
+data <- peak_feed$peak
+data <- prepped_data$initial_bird
+
+
+qqnorm(data)
+qqline(data)
+shapiro.test(data)
+```
+
+Looks like it could benefit from log normal rather than normal distibutions. Testing with one data type below
+
+```{r}
+test_comparison <- model_data_prep %>%
+  filter(species == "FLME") %>%
+  slice(rep(1, each = 4000)) %>%
+  mutate(
+    draw = 1:4000,
+    # Normal sampling (current)
+    dee_normal = rnorm(n(), dee_mean, dee_se),
+    # Log-normal sampling (proposed)
+    dee_lognormal = rlnorm(n(), 
+                           meanlog = log(dee_mean^2 / sqrt(dee_mean^2 + dee_se^2)),
+                           sdlog = sqrt(log(1 + (dee_se^2 / dee_mean^2))))
+  )
+
+# Compare distributions
+summary(test_comparison$dee_normal)
+summary(test_comparison$dee_lognormal)
+#mean is practically identical, but range includes negative numbers with a normal distribution. probably need to change it in models. 
+```
+
+
+# Model 1
+Question: what conc % do birds need to feed on to meet DEE feeding 8 hours per day? 
+"Conc to meet" 
+Results: Figure 6, discussion on THCO at 5.6% and HEIM at 12.6% 
+
+## Prep Data from several sources
+```{r}
+model_data_prep <- dlw_bird_summary %>% 
+  left_join(table_s2, by = "species") %>% 
+  mutate(formatted_species = formatted_species.x) %>% 
+  mutate(dee_se_percent = se_kjday /mean_kjday) %>% 
+  mutate(mean_dee_se_percent  = mean(dee_se_percent, na.rm = TRUE)) %>% 
+  mutate( 
+    se_kjday_clean = case_when(
+      species %in% c("URBE", "CAAN") ~ mean_kjday * mean_dee_se_percent, 
+      TRUE ~ se_kjday), # missing DEE se for these species
+    se_mass_clean = case_when(
+      species == "ARAL" ~ mean * 0.10, 
+      TRUE ~ sd)) %>% # missing mass se for this species
+  filter(!is.na(mean_kjday)) %>% 
+  dplyr::select(species, formatted_species, 
+                dee_mean = mean_kjday, 
+                dee_se = se_kjday_clean, 
+                fr_mean = peak_fr, 
+                fr_se = se_fr, 
+                mass_mean = mean, 
+                mass_se = se_mass_clean)
+```
+
+## expand data
+To include all concntration scenarios every 0.1 % in the range (2-13% given previous results, could need to change, easily done in conc_grid)
+
+```{r}
+# concentrations tested
+conc_grid <- seq(2, 13, by = 0.1)
+
+model_data_expanded <- model_data_prep %>%
+  crossing(concentration = conc_grid) %>% #all combos of concentrations and birds
+  mutate(
+    kj_intake_expected = (concentration * 16.5/100) * (fr_mean * mass_mean * 8)
+  ) # 8 hr/day, mean mass
+
+dim(model_data_expanded)  # Should be 11 * 111 = 1,221 rows
+head(model_data_expanded)
+```
+
+## Bayesian Model to determine threshold 
+```{r}
+n_draws <- 4000  #4000 possible combos of DEE, mass, and FR (including se)
+n_species <- nrow(model_data_prep)
+
+set.seed(123)  #reproducibility
+
+posterior_samples <- model_data_prep %>%
+  slice(rep(1:n_species, each = n_draws)) %>% #expand to n_draws per species
+  mutate(
+    draw = rep(1:n_draws, times = n_species),
+    dee_sample = rlnorm(n(), 
+                        meanlog = log(dee_mean^2 / sqrt(dee_mean^2 + dee_se^2)), #log normal so positive values
+                        sdlog = sqrt(log(1 + (dee_se^2 / dee_mean^2)))),
+    fr_sample = rlnorm(n(), 
+                       meanlog = log(fr_mean^2 / sqrt(fr_mean^2 + fr_se^2)),
+                       sdlog = sqrt(log(1 + (fr_se^2 / fr_mean^2)))),
+    mass_sample = rlnorm(n(), 
+                         meanlog = log(mass_mean^2 / sqrt(mass_mean^2 + mass_se^2)),
+                         sdlog = sqrt(log(1 + (mass_se^2 / mass_mean^2))))
+    )
+
+
+dim(posterior_samples)  # Should be 11 species * 4000 draws = 44,000 rows
+head(posterior_samples)
+```
+
+## energy intake for each combination 
+```{r}
+posterior_intake <- posterior_samples %>%
+  crossing(concentration = conc_grid) %>%
+  mutate(
+    consumption_rate = fr_sample * mass_sample * 8, #_sample is this draw's random combo of varaiables, daily consumption for draw
+    kj_intake = (concentration * 16.5/100) * consumption_rate, #kj given that
+    meets_requirement = kj_intake >= dee_sample #does it meet DEE? 
+  )
+
+dim(posterior_intake)  #BIG df, ~ 5 million
+head(posterior_intake)
+```
+
+## summary statistics for intake curves (kj~ conc) and for threshold (intake = DEE)
+```{r}
+intake_summary <- posterior_intake %>%
+  group_by(species, formatted_species, concentration) %>%
+  reframe(
+    kj_intake_mean = mean(kj_intake),
+    kj_intake_lower = quantile(kj_intake, 0.025),
+    kj_intake_upper = quantile(kj_intake, 0.975),
+    dee_mean = first(dee_mean)
+  )
+
+# Check this version
+head(intake_summary)
+dim(intake_summary)
+
+# Calculate threshold concentrations
+thresholds <- posterior_intake %>%
+  group_by(species, formatted_species, draw) %>%
+  filter(meets_requirement == TRUE) %>%
+  slice_min(concentration, n = 1) %>%
+  ungroup() %>%
+  group_by(species, formatted_species) %>%
+  reframe(
+    threshold_mean = mean(concentration),
+    threshold_lower = quantile(concentration, 0.025),
+    threshold_upper = quantile(concentration, 0.975),
+    dee_mean = first(dee_mean)
+  )
+
+# Check the results
+head(thresholds)
+dim(thresholds)  # Should be 11 rows (one per species)
+```
+
+Takeaway from Model 1: 
+Lowest threshold is THCO (5.64)
+Highest is HEIM (11.4)
+Big confidence intervals in some species represent large SE in DEE measures 
+
+
+# Model 2 
+How many active hours would a bird need to meet DEE at different site quantiles 
+"Hours to meet" 
+Results: Supp Table 9, discussion (2.5 to 19.3 hours)
+Testing: Q3-, 50, 70, 90, max
+
+Data on bird FR, DEE, and mass with SE is in model_data_prep
+summary on Q values for sites in nectar_summary
+Updated with log normal model
+## filter species for which we have DEE and are in Ecuador
+```{r}
+ec_birds <- c("F. mellivora", "H. jacula" ,"P. yaruqui" , "T. colombica" ,"H. imperatrix","U. benjamini")
+
+dee_hrs_data <- model_data_prep %>%
+  filter(formatted_species %in% ec_birds) %>% 
+  left_join(site_species, by = "species")
+```
+## concentrations by the site 
+```{r}
+selected_brix<- nectar_summary %>% 
+  select(brix_max, brix_q30, brix_q50, brix_q70, brix_q90)
+
+ma_values <- as.numeric(nectar_summary[nectar_summary$site == "MA", c("brix_max", "brix_q10","brix_q30", "brix_q50", "brix_q70", "brix_q90")])
+sl_values <- as.numeric(nectar_summary[nectar_summary$site == "SL", c("brix_max", "brix_q30", "brix_q10", "brix_q50", "brix_q70", "brix_q90")])
+
+#vectors of the concentrations at each site--use these for following code
+ma_brix <- c(ma_values)
+sl_brix <- c(sl_values)
+
+```
+
+
+## expand data to include all possible nectars
+```{r}
+ma_expanded <- dee_hrs_data %>% 
+  filter(site == "MA") %>% 
+  crossing(concentration = ma_brix)
+
+sl_expanded <- dee_hrs_data %>% 
+  filter(site == "SL") %>% 
+  crossing(concentration = sl_brix)
+
+
+dee_hrs_expanded <- bind_rows(ma_expanded, sl_expanded) %>% 
+  mutate(kj_hr_expected = (concentration *16.5/100) * fr_mean * mass_mean) %>% 
+  mutate(prop_dee_hr_expected = kj_hr_expected/ dee_mean) %>%
+  mutate(hr_day_expected = 1/ prop_dee_hr_expected)
+
+dim(dee_hrs_expanded)  # Should be 6 species * 6 values = 30 rows
+head(dee_hrs_expanded)
+```
+
+## Bayesian Model to determine threshold 
+```{r}
+n_draws <- 4000  #4000 possible combos of DEE, mass, and FR (including se)
+n_species <- nrow(dee_hrs_data)
+
+set.seed(123)  #reproducibility
+
+posterior_samples <- dee_hrs_data %>%
+  slice(rep(1:n_species, each = n_draws)) %>% #expand to n_draws per species
+  mutate(
+    draw = rep(1:n_draws, times = n_species),
+    # Log-normal sampling
+    dee_sample = rlnorm(n(), 
+                        meanlog = log(dee_mean^2 / sqrt(dee_mean^2 + dee_se^2)),
+                        sdlog = sqrt(log(1 + (dee_se^2 / dee_mean^2)))),
+    fr_sample = rlnorm(n(), 
+                       meanlog = log(fr_mean^2 / sqrt(fr_mean^2 + fr_se^2)),
+                       sdlog = sqrt(log(1 + (fr_se^2 / fr_mean^2)))),
+    mass_sample = rlnorm(n(), 
+                         meanlog = log(mass_mean^2 / sqrt(mass_mean^2 + mass_se^2)),
+                         sdlog = sqrt(log(1 + (mass_se^2 / mass_mean^2)))
+                         )
+  )
+
+dim(posterior_samples)  # Should be 6 species * 4000 draws = 24,000 rows
+head(posterior_samples)
+```
+
+## Active hours per combination
+```{r}
+posterior_hours <- posterior_samples %>% 
+  crossing(dee_hrs_expanded %>% 
+             select(concentration) %>% 
+             distinct()) %>% #unique site conc pairs
+  mutate(
+    kj_hr = (concentration *16.5/100) *(fr_sample *mass_sample), 
+    hrs_needed = dee_sample / kj_hr, 
+    hrs_needed = pmin(hrs_needed, 20) #cap at 20 hr/day, already not possible
+  )
+dim(posterior_hours)
+```
+
+## summary statistics
+```{r}
+hours_summary <- posterior_hours %>%
+  group_by(species, formatted_species, site, concentration) %>%
+  reframe(
+    hrs_needed_mean = mean(hrs_needed),
+    hrs_needed_lower = quantile(hrs_needed, 0.025),
+    hrs_needed_upper = quantile(hrs_needed, 0.975),
+    dee_mean = first(dee_mean)
+  )
+
+# Check dimensions - should be 6 species × number of site-concentration combinations
+dim(hours_summary)
+head(hours_summary)
+
+# add back in quantiles 
+quantile_lookup <- nectar_summary %>%
+  select(site, brix_max, brix_q10, brix_q30, brix_q50, brix_q70, brix_q90) %>%
+  pivot_longer(cols = starts_with("brix_"), 
+               names_to = "quantile", 
+               values_to = "concentration") %>%
+  mutate(quantile = str_remove(quantile, "brix_"))
+
+
+hrs_summ_wquant <- hours_summary %>% 
+  left_join(quantile_lookup, by = c("site", "concentration")) %>% 
+  filter(!is.na(quantile)) # limit to only conc with a quant for each species (did for both in code)
+
+head(hrs_summ_wquant)
+```
+
+# Model 3
+Linear model of how many hours feeding at each concentration, i.e. species "sensitivity"
+results Supplementary table 8 reports slopes 
+I think I can use data modeled from Model 2 for this 
+lm(hrs_feed ~ concentration) using means of credible interval
+
+Figure to viz
+```{r}
+hours_summary %>% 
+  ggplot(aes(x= concentration, y = hrs_needed_mean))+
+  geom_line() + 
+  facet_wrap(.~ formatted_species, ncol = 3)
+# this is nonlinear 
+```
+
+
+```{r}
+species_models <-  hours_summary %>%
+  group_by(species, formatted_species) %>%
+  group_modify( ~ {
+    nls_model <- nls(hrs_needed_mean ~ a + b/concentration, 
+                     data = .x, 
+                     start = list(a =1, b = 100)) 
+    broom::tidy(nls_model)
+  }) %>% 
+  mutate(param_type = ifelse(term == "a", "intercept", "sensitivity")) %>% 
+  select(formatted_species, param_type, estimate, std.error, p.value) %>% 
+  pivot_wider(
+    names_from = param_type, 
+    values_from = c(estimate, std.error, p.value)
+  ) %>%
+  ungroup() %>%
+  select(formatted_species, 
+         estimate_intercept, std.error_intercept, p.value_intercept,
+         estimate_sensitivity, std.error_sensitivity, p.value_sensitivity) %>%
+  arrange(desc(estimate_sensitivity)) #steepest slope top
+
+
+print(species_models)
+```
+
+# Model 4
+How much do birds exceed their DEE if feeding 8 hr day at MFR at site average
+How many less hours to break even? 
+Since using mean site nectars, I am going to use means of other values also, for now at least. 
+```{r}
+avg_scenario <- model_data_prep %>% 
+  left_join(site_species, by = "species") %>%
+  filter(formatted_species %in% ec_birds) %>% #only birds we have nectar for
+  left_join(mean_brix, by = "site") %>% 
+  mutate(kj_8hr = mean(mean_brix *16.5/100) * (fr_mean*mass_mean * 8), 
+         kj_surplus = (kj_8hr - dee_mean), 
+         prop_surplus = kj_8hr/dee_mean, #multiples of dee
+         min_hrs = dee_mean/((mean_brix*16.5/100)*(fr_mean*mass_mean)) #dee/ hr rate
+         )
+```
+
+```{r}
+mean(avg_scenario$min_hrs)
+sd(avg_scenario$min_hrs)
+```
+

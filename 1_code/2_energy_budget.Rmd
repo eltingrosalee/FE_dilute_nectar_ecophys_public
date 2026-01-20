@@ -1,0 +1,138 @@
+---
+title: "2_energy_budget"
+author: "Rosalee Elting"
+date: "2025-09-24"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+# Libraries 
+```{r}
+library(plotrix)
+```
+
+# import data 
+```{r}
+prepped_data <- read.csv("./2_incremental/prepped_data.csv")
+```
+
+##Energy budget
+```{r}
+
+individuals <- prepped_data %>% 
+  dplyr::select(formatted_species, species, site, individual) %>% 
+  group_by(individual, site, species)
+
+unique(individuals$individual)
+
+
+#unique combination of site and species 
+site_species <- unique(individuals[c("site", "species")])
+
+#no species seen at multiple sites, can add n of each species and then inner join into table 
+n_by_species <- data.frame(
+  species = c("CYLA", "ARAL", "LACL", "EUFU", "HEIM", "URBE", "FLME", "HEJA", "THCO", "PHYA", "AGCU", "METY","CAAN", "SERU"),
+  n = c(5, 4, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 3, 4)
+)
+
+
+mean_sd <- prepped_data %>% 
+  filter(concentration == 10) %>%
+  filter(!is.na(initial_bird)) %>%
+  group_by(formatted_species, species) %>%
+  summarise_at(vars(initial_bird), list(mean = mean, sd = sd)) %>% 
+    left_join(clade_list, by = "species") %>%
+  left_join(site_species, by = "species") %>%
+  left_join(n_by_species, by= "species") %>% 
+  select(-formatted_species.y) %>% 
+  mutate(formatted_species = formatted_species.x)
+
+
+dlw_prepped <- dlw_full %>% 
+  dplyr::select(-c(SourceFile, Big_site)) %>% 
+  dplyr::rename_with(tolower) %>%
+  dplyr::group_by(species) %>%
+  dplyr::summarise(mean_kjday = mean(kj_day), 
+                   se_kjday = std.error(kj_day), 
+                   mass = mean(mass_g))
+
+```
+
+```{r}
+dlw_bird_data <- prepped_data %>% 
+  dplyr::select(site, species, formatted_species, concentration, concentration_f) %>%
+  dplyr::group_by(site, species, formatted_species, concentration, concentration_f) %>%
+  left_join(dlw_prepped %>% 
+              dplyr::select(species, mass, mean_kjday, se_kjday), 
+            by = "species") %>% 
+  left_join(peak_feed_summ %>% 
+              dplyr::select(species, peak_fr),
+              by = "species") %>%
+  left_join(mean_sd %>% 
+              dplyr::select(formatted_species, mean, sd, clade, n), 
+              by =  "formatted_species") %>%
+  dplyr::select(site, formatted_species, mean_kjday, se_kjday, peak_fr, mean, concentration_f, concentration) %>%
+  # dplyr::select(site.x, species,mean_kjday, peak_fr, mean,concentration_f, concentration) %>% 
+  dplyr::rename(mean_mass = "mean" )%>%
+  filter(!is.na(mean_kjday)) %>%
+  #adding the kj the bird gets at each concentration if feeding at MFR at all concentrations. 
+  mutate(kj_amfr =  ((concentration*0.01)*16.5)*mean_mass*peak_fr) %>%
+  #creating column of kJ per day if fed 12, 8 or 6 hours/day at MFR
+  mutate(mfr_kj12hr = kj_amfr*12) %>%
+  mutate(mfr_kj8hr = kj_amfr*8) %>%
+  mutate(mfr_kj6hr = kj_amfr*6) %>% 
+  mutate(conc_met_dee = mean_kjday / 
+           (peak_fr * mean_mass * 8)/ 
+           16.5 *100)
+
+#summary table of the above
+dlw_bird_summary <- dlw_bird_data %>% 
+  dplyr::select(site, species, formatted_species, mean_kjday, se_kjday, mean_mass, peak_fr, conc_met_dee) %>% 
+  #dplyr::rename(Species = "formatted_species") %>%
+  dplyr::group_by(site, formatted_species) %>% 
+  dplyr::summarise(mean_kjday = mean(mean_kjday),
+                   se_kjday = ifelse(all(is.na(se_kjday)), 
+                                     NA_real_, 
+                                 mean(se_kjday, na.rm = TRUE)),
+            mean_mass = mean(mean_mass), 
+            max_fr = mean(peak_fr), 
+            min_conc_meet = mean(conc_met_dee)) %>% 
+  left_join(peak_feed_summ, by = "formatted_species")
+
+### go to fig_s6_concfinder.rmd####
+```
+
+Selecting data from overall bird data dlw spreadsheet and adding in nectar summary data 
+```{r}
+nectar_dlw_comp <- dlw_bird_summary %>% 
+  left_join(nectar_summary, by = "site") %>%
+  filter(!is.na(brix_min)) %>% 
+  #adding a column that shows hourly intake at max feeding rate at that site's mean concentration
+  mutate(kj_amfr_asc = 16.5*(max_fr*(mean_brix*0.01))) %>%
+  mutate(kj_amfr_q10 = 16.5*(max_fr*(brix_q10*0.01))) %>%
+  mutate(kj_amfr_q90 = 16.5*(max_fr*(brix_q90*0.01))) %>% 
+  mutate(kj_amfr_asc_8hr = kj_amfr_asc*8) %>%
+  mutate(hrfeed_amfr_asc = mean_kjday/kj_amfr_asc) %>%
+  mutate(hrfeed_amfr_q10 = mean_kjday/kj_amfr_q10) %>% 
+  mutate(hrfeed_amfr_q90 = mean_kjday/kj_amfr_q90)
+
+```
+active hours at different site concentrations 
+```{r}
+nectar_active_hr <- dlw_bird_summary %>%
+  left_join(nectar_summary, by = "site") %>%
+  group_by(site, Species) %>%
+  na.omit(mean_brix) %>%
+  pivot_longer(cols = starts_with("brix"),
+               names_to = c("brix", "quality"), 
+               names_sep = '_',
+               values_to = "value" ) %>% 
+  mutate(conc = value) %>% 
+  dplyr::select(site, Species, max_fr,  mean_mass, mean_kjday, conc, quality) %>%
+  filter(conc > 5.1) %>%  #Filtering out min and 10th quart (MA = 3, SL = 5)
+  mutate(kjhr_mfr_brix = 16.5*((mean_mass*max_fr)*(conc*0.01))) %>% 
+  mutate(hrfeed = mean_kjday / kjhr_mfr_brix)
+```
+

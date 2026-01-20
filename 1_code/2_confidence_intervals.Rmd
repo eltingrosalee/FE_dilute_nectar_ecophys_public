@@ -1,0 +1,43 @@
+---
+title: "2_confidence_intervals"
+author: "Rosalee Elting"
+date: "2025-09-24"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+Code to generate confidence interval summaries of data. 
+
+# Species mean peak FR and st.error
+Mean and st. error are reported in peak_feed_summ for each species, this is for overall
+```{r}
+mean(peak_feed$peak)
+std.error(peak_feed$peak)
+```
+
+# Control birds consumption per hour
+```{r}
+mean(prepped_data_sea_cntrl_2$nectar_consumption_ms)
+std.error(prepped_data_sea_cntrl_2$nectar_consumption_ms)
+```
+
+# proportion of nectars below nectar dilution threshold
+```{r}
+prop.table(table(nectar_clean_2$below_bkpt))
+prop.table(table(nectar_clean_2$below_10))
+#how many are above the highest dilution threshold (11.4%)
+prop.table(table(nectar_clean_2$below_highest_ndth))
+
+```
+which species are most represented by these nectars below the dilution threshold? 
+```{r}
+weak <- nectar_clean_2 %>% 
+  dplyr::filter(below_ndth == "below") %>% 
+  dplyr::count(.data$species) %>% 
+  dplyr::arrange(desc(n)) %>%
+  dplyr::mutate(prop = n/sum(n))
+```
+

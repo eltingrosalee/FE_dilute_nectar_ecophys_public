@@ -1,0 +1,183 @@
+---
+title: "1_sea_cons_3060min_comp"
+author: "Rosalee Elting"
+date: "2025-10-23"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+Functions for this code are defined in 0_lc_drift_functions code. 
+```{r}
+library(dplyr)
+library(here)
+library(stringr)
+library(tidyverse)
+library(broom)
+```
+
+Cleaning, drift correction, and truncation to add to a summary sheet.Produces first and second 30 min consumption. 
+```{r, running-loop, lc_function&drift_function&trunc_function}
+#directing R where to find the files, and gathering file names to loop function through. 
+#set path to folder with files interested in
+path = here("./0_data/sea_bird_csv")
+#creates a vector with all the file names
+file.names = data.frame(dir(path)) #35- same as # of csvs
+
+#lt- last thirty (min); ft- first thirty
+thirty_cons <- tibble(
+  MFR_ID = numeric(),
+  nect_conc = numeric(), 
+  lt_avg_head = numeric(),
+  lt_avg_tail = numeric(), 
+  lt_cons_g = numeric(),
+  ft_avg_head = numeric(),
+  ft_avg_tail = numeric(), 
+  ft_cons_g = numeric())
+```
+
+```{r}
+
+for(i in 1:nrow(file.names)) {
+  file <- lc_function(str_c("./0_data/sea_bird_csv/", file.names[i,]))
+  file2 <- drift_function(file)
+  file3 <- trunc_function(file2)
+  print(str_c("sea_bird_csv/", file.names[i,]))
+  thirty_cons <- rbind(thirty_cons, file3)
+}
+thirty_cons
+
+write.csv(thirty_cons, "./2_incremental/lc_30min_intervals.csv")
+```
+
+# Read in prepped data 
+This is from the 0_data_onboarding.Rmd code
+```{r}
+prepped_data <- read.csv("./2_incremental/prepped_data.csv")
+thirty_cons <- read.csv("./2_incremental/lc_30min_intervals.csv")
+```
+
+# make a combined data frame 
+```{r}
+half_trials <- prepped_data %>% 
+  filter(site %in% c("CRP", "UW")) %>% 
+  select(site, species, individual, concentration, initial_bird_avail, nectar_consumption_ms) %>% 
+  mutate(individual = str_replace(individual, "_T$", "")) %>% #remove trial denote
+  left_join(thirty_cons %>% 
+              select(MFR_ID, nect_conc, lt_cons_g, ft_cons_g), 
+            by = c("individual" = "MFR_ID", "concentration" = "nect_conc")) #these are corrected for 30 min but NOT yet for mass
+```
+
+
+```{r}
+half_trials_clean <- half_trials %>% 
+  filter(lt_cons_g > 0) %>% #some neg valeus at 10% filtering out. 
+  filter(ft_cons_g > 0) %>%
+  mutate(
+    ft_ms_cons = ft_cons_g/initial_bird_avail, 
+    lt_ms_cons = lt_cons_g/initial_bird_avail,
+    lc_ms_cons = ft_ms_cons + lt_ms_cons, 
+    diff_total = nectar_consumption_ms - lc_ms_cons,
+    big_diff = ifelse(diff_total > 0.1, "YES!", "NO")) %>% # only one that is 0.11g, probably a longer trial. 
+  select(site, species, individual, concentration, nectar_consumption_ms, ft_ms_cons, lt_ms_cons, lc_ms_cons, diff_total, big_diff)
+  
+```
+
+# Organize data and run AOV
+```{r}
+half_trials_long <- half_trials_clean %>% 
+  pivot_longer(cols = c(ft_ms_cons, lt_ms_cons), 
+               names_to = "period", 
+               values_to = "lc_consumption") %>% 
+  mutate(period = recode(period, 
+                         "ft_ms_cons" = "first_30", 
+                         "lt_ms_cons" = "last_30"))
+```
+
+AOV: are the first and last 30 min different in consumption
+```{r}
+aov.halves <- aov(lc_consumption ~ period + Error(individual/period), 
+                  data = half_trials_long)
+summary(aov.halves)
+
+```
+
+
+rework data for second test 
+```{r}
+half_trials_long_test2 <- half_trials_clean %>% 
+  pivot_longer(cols = c(lc_ms_cons, nectar_consumption_ms), 
+               names_to = "method", 
+               values_to =  "consumption") %>%
+  mutate(method = recode(method, 
+                         "nectar_consumption_ms" = "notebook", 
+                         "lc_ms_cons" = "load_cell"))
+```
+
+AOV 
+```{r}
+aov.method <- aov(consumption ~ method + Error(individual/method), data = half_trials_long_test2)
+
+summary(aov.method)
+```
+
+P-value is 0.0163, so it is >0.05 significance. This is likely due to some long trials! so the total from start> finish is more than the two 30-miute segments combined. 
+
+
+
+
+
+
+
+
+
+
+
+
+### Adding 30 minute consumptions back into main data sheet to compare 30 and 60 minutes consumption.
+##Visualization of total consumption compared to first and last 30 minutes
+```{r}
+cons_comp <- prepped_data_sea %>%
+  filter(!grepl('_C', MFR_ID)) %>%
+  mutate(MFR_ID = substring(MFR_ID, 1, nchar(MFR_ID)-2)) %>% 
+  select(c(1,3,22:26)) %>%
+  dplyr::rename(scale_hour_cons = nectar_consumption_g) %>%
+  dplyr::rename(nect_conc = Nectar_conc) %>%
+  full_join(thirty_cons) %>%
+  #dplyr::rename(half_cons = nectar_consumption_g) %>%
+  mutate(hour_over_two_cons = scale_hour_cons/2) %>%
+  #having problem with load cell data being larger than the total from scale. Seems to be true to data, so not much I can do about it here. 
+  #characterizing the first thirty or second thirty proportions compared to total. 
+  mutate(ft_prop = ft_cons_g / (ft_cons_g + lt_cons_g)) %>%
+  mutate(lt_prop = lt_cons_g / (ft_cons_g + lt_cons_g)) %>%
+  mutate(lc_tot = ft_cons_g + lt_cons_g) %>%
+  #remove any values where tail was greater than head- this is due to load cell glitch, it is in original data. 
+  #filtering only data where each half consumption is greater than zero
+  filter(lt_cons_g >0) %>%
+  filter(ft_cons_g > 0)
+  #filter data where the load cell consumption was greater than the scale data I had. 
+  #slashed out this data for now-- the load cell data is correct, so not sure where this discrepancy comes from, but the data is still valid. 
+  #filter(hour_cons > half_cons)
+
+
+cons_comp %>%
+  gather(key, value, ft_cons_g, lt_cons_g, lc_tot) %>% 
+  ggplot(aes(x=nect_conc, y=value, colour= key))+
+  geom_point(size=1.5) + 
+  geom_line() +
+  facet_wrap(.~MFR_ID)+
+  theme_classic() + 
+  scale_x_reverse() + 
+  xlab("Nectar Concentration (%)")+ 
+  ylab(bquote('Nectar Consumption '(g *g^-1 *hr^-1)))+
+  coord_cartesian(ylim = c(0,4))+
+  scale_color_manual(values=met.brewer("Tsimshian", 3))+
+  theme_classic()+
+  theme(text=element_text(size=16,  family="serif"))+
+  theme(plot.title = element_text(hjust = 0.5))+
+  theme(legend.position = "right")
+#ggsave("total_halves_cons_comp.jpg")
+  
+
+```
