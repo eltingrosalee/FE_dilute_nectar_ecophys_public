@@ -17,7 +17,6 @@ Authors: Rosalee L. Elting, Anusha Shankar, Catherine Graham, Holger Beck, Aleja
   4_activity_nectar_models_Bayes.Rmd: Bayesian modeling of Models 1 and 2 from paper
   4_ms_viz.Rmd: Code to generate manuscript figures
   4_stats.Rmd: statistical tests reported in manuscript
-  4_fig_s6_concfinder.Rmd: frequentist version of means used in later Bayesian version
   4_correlated_stats: testing for correlation in hemisphere, body mass, torpor use, migratory status, elevation and ecological role
   mfr_ms_code.Rmd
   4_mfr_phylo.Rmd: alternative phylogentic code with figures
